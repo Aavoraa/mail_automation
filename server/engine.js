@@ -145,7 +145,7 @@ function sendProblem(user, err) {
   return false;
 }
 function inboxHealth(s) {
-  return mail.accounts().map(a => { const h = state.inboxHealth[a.user] || {}, p = !a.off && inboxPaused(a.user); return { user: a.user, main: a.main, off: !!a.off, paused: !!a.off || p, pausedUntil: p ? new Date(h.pausedUntil).toISOString() : '', reason: a.off ? 'Turned off' : p ? h.reason : '', limit: inboxLimit(s, a).limit }; });
+  return mail.accounts().map(a => { const h = state.inboxHealth[a.user] || {}, p = !a.off && inboxPaused(a.user); return { user: a.user, main: a.main, off: !!a.off, paused: !!a.off || p, pausedUntil: p ? new Date(h.pausedUntil).toISOString() : '', reason: a.off ? 'Turned off' : p ? h.reason : '', limit: inboxLimit(s, a).limit, cooling: (h.coolUntil || 0) > Date.now() ? new Date(h.coolUntil).toISOString() : '' }; });
 }
 ai.setProblemHandler((title, text) => { if (!state.alarms.some(x => x.title === title && Date.now() - new Date(x.at).getTime() < 6 * 3600e3)) alarm('ai', title, text); });
 function resumeInbox(user) { if (state.inboxHealth[user]) { state.inboxHealth[user].pausedUntil = 0; state.inboxHealth[user].fails = 0; persist(); } }
@@ -387,8 +387,24 @@ function inboxLimit(s, a) {
   const o = { ...s, START_DATE: a.main ? s.START_DATE : (a.added || today()) };
   if (Number(a.perDay) > 0) o.DAILY_MAX_LIMIT = String(a.perDay); // this inbox's own daily limit
   if (a.warmup) o.EMAIL_WARMUP = a.warmup; // 'no' = old account, full limit from day one
-  return dailyLimit(o);
+  const d = dailyLimit(o);
+  return shield(s) ? { ...d, limit: shieldCap(s, a.user, d.limit), shielded: true } : d;
 }
+// ---- ban shield: keeps Gmail and LinkedIn IDs under the levels that get accounts limited or blocked
+const shield = s => String(s.BAN_SHIELD || 'yes').toLowerCase() !== 'no';
+const freeGmail = u => /@(gmail|googlemail)\.com$/i.test(String(u || ''));
+// the most cold emails a day one inbox should send: free Gmail is watched closely, a business (Workspace) domain less
+function shieldMax(s, user) { return freeGmail(user) ? Math.max(5, Number(s.GMAIL_SAFE_MAX) || 40) : Math.max(5, Number(s.WORKSPACE_SAFE_MAX) || 80); }
+function shieldCap(s, user, limit) {
+  let cap = Math.min(limit, shieldMax(s, user));
+  const h = state.inboxHealth[user] || {};
+  if ((h.coolUntil || 0) > Date.now()) cap = Math.max(5, Math.floor(cap / 2)); // cooling down after spam blocks or many bounces
+  // a slightly different number every day (85-100%): a machine sends exactly the same amount daily, a person does not
+  let x = 0; for (const c of user + today()) x = (x * 31 + c.charCodeAt(0)) % 1000;
+  return Math.max(1, Math.round(cap * (0.85 + (x / 1000) * 0.15)));
+}
+// how many emails one button press ("Run now", "send all") may send at once; the regular 5-minute runs stay paced
+const BURST = { all: 10, picked: 25 };
 const sentFrom = (r, main) => String(r['Sent From'] || main || '').toLowerCase();
 const mxCache = new Map();
 async function domainTakesMail(email) {
@@ -443,6 +459,12 @@ async function sendEmails(s, opts = {}) {
   for (const u of Object.keys(cap)) total += cap[u];
   }
   if (total <= 0) return `Waiting (sent today: ${info.join(', ')})`;
+  // ban shield: a button press sends a small batch, never the whole day's limit in one go
+  if (shield(s) && (opts.force || opts.imports)) {
+    let left = opts.ids ? BURST.picked : BURST.all;
+    if (oneByOne) { leftRun = Math.min(leftRun, left); total = leftRun; }
+    else { for (const u of Object.keys(cap)) { cap[u] = Math.min(cap[u], left); left -= cap[u]; } total = Object.values(cap).reduce((x, y) => x + y, 0); }
+  }
   const f1 = Number(s.FOLLOWUP_1_DAYS || 3), f2 = Number(s.FOLLOWUP_2_DAYS || 7);
   const due = [];
   const only = opts.ids ? new Set(opts.ids) : null;
@@ -559,7 +581,7 @@ async function sendEmails(s, opts = {}) {
       await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { Status: 'Send Failed', Notes: [lead.Notes, `${day}: ${err.message}`.slice(0, 200)].filter(Boolean).join(' | ') } }]).catch(() => {});
       if (mail.accounts().every(a => inboxPaused(a.user))) { alarm('inbox', 'All sending inboxes are paused', 'No emails can go out until an inbox works again (Dashboard -> Inboxes).'); break; }
     }
-    if (i < jobs.length - 1) await sleep(opts.fast || process.env.AAVORAA_MOCK === '1' ? 50 : 20000 + Math.random() * 25000);
+    if (i < jobs.length - 1) await sleep(opts.fast || process.env.AAVORAA_MOCK === '1' ? 50 : shield(s) ? 60000 + Math.random() * 60000 : 20000 + Math.random() * 25000); // 1-2 minutes apart, like a person
   }
   return `Sent ${sent} email(s) (today: ${info.join(', ')}; limit ${limitAll} across ${accs.length} inbox${accs.length > 1 ? 'es' : ''})`;
 }
@@ -633,6 +655,12 @@ async function checkReplies(s) {
         h.bounces = [...(h.bounces || []).filter(t => t > Date.now() - 7 * 86400e3), Date.now()]; persist();
         const bounced = h.bounces.filter(t => t >= since).length;
         const mine = rows.filter(r => sentFrom(r, mail.accounts()[0].user) === inbox && String(r['Pitched On']) >= sinceDay).length;
+        // ban shield: "blocked / spam" bounces mean receiving servers distrust this inbox. 2 in 2 days = rest 48 h, then half speed for a week
+        if (shield(s) && /message blocked|spam/.test(why)) {
+          h.blocks = [...(h.blocks || []).filter(t => t > Date.now() - 2 * 86400e3), Date.now()]; persist();
+          if (h.blocks.length >= 2 && !inboxPaused(inbox)) { h.coolUntil = Date.now() + 9 * 86400e3; h.blocks = []; pauseInbox(inbox, 48, `Receiving servers blocked 2 of its emails as spam in 2 days. Resting 48 hours, then half speed for a week (ban shield)`); }
+        }
+        if (shield(s) && bounced >= 3 && bounced / Math.max(1, mine) > 0.03 && !((h.coolUntil || 0) > Date.now())) { h.coolUntil = Date.now() + 7 * 86400e3; persist(); log('send', `${inbox}: bounces above 3%, sending at half speed for 7 days (ban shield)`, 'warn'); }
         if (bounced >= 3 && bounced / Math.max(1, mine) > 0.05 && !inboxPaused(inbox)) pauseInbox(inbox, 24, `${bounced} of its last ${mine} emails bounced (over 5%) - the app now skips guessed and doubtful addresses`);
       } else alarm('bounce', 'An email was not delivered', String(m.subject || '').slice(0, 120));
       done(m); continue;

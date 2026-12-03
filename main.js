@@ -1,5 +1,5 @@
 // AAVORAA Lead Agent - Windows desktop shell.
-const { app, BrowserWindow, Tray, Menu, shell, nativeImage, dialog, Notification, ipcMain } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, nativeImage, dialog, Notification, ipcMain, powerMonitor } = require('electron');
 const path = require('path');
 
 // ---- business account (workspace): --workspace=<id>. Each account has its own data folder, port and single-instance lock,
@@ -37,6 +37,9 @@ function createWindow(show = true) {
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
   win.on('focus', () => win.flashFrame(false));
+  // the page crashed or froze (out of memory, a GPU problem): load it again instead of leaving a blank window
+  win.webContents.on('render-process-gone', (e, d) => { appLog(`The app page stopped (${d.reason}); reloading it.`); setTimeout(() => { try { if (!win.isDestroyed()) win.loadURL(url); } catch (x) {} }, 1500); });
+  win.on('unresponsive', () => { appLog('The app page is not responding; reloading it.'); setTimeout(() => { try { if (!win.isDestroyed()) win.webContents.reload(); } catch (x) {} }, 8000); });
   win.loadURL(url);
   win.once('ready-to-show', () => { if (show) win.show(); });
   // LinkedIn links open in the app's own signed-in LinkedIn window (the account that sends the requests); everything else in the browser
@@ -112,6 +115,10 @@ ipcMain.on('aav-notify', (e, o) => {
   } catch (err) {}
 });
 
+// one bad email, page or network answer must never close the app: log it and keep working
+function appLog(msg) { try { require('./server/engine').log('agent', msg, 'warn'); } catch (e) { console.error(msg); } }
+process.on('uncaughtException', e => appLog('Unexpected error (the app kept running): ' + String(e && e.stack || e).slice(0, 300)));
+process.on('unhandledRejection', e => appLog('Unexpected error (the app kept running): ' + String(e && e.stack || e).slice(0, 300)));
 app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
 app.on('before-quit', () => { quitting = true; });
 app.on('window-all-closed', e => e.preventDefault());
@@ -133,6 +140,8 @@ app.whenReady().then(async () => {
   createWindow(!process.argv.includes('--hidden') || ws.id === 'main');
   require('./search-window').start();
   require('./linkedin-bot').start({ parent: () => win });
+  // after the laptop sleeps, the network comes back slowly: re-check replies and sending a minute after waking
+  powerMonitor.on('resume', () => { appLog('The computer woke up from sleep; the agent carries on.'); setTimeout(() => { try { const en = require('./server/engine'); en.run('replies').catch(() => {}); } catch (e) {} }, 60e3); });
   // the first account also starts the other business accounts (in the background), so every business keeps working
   if (ws.id === 'main') WS.read(BASE).filter(w => w.id !== 'main' && w.autoOpen !== false).forEach((w, i) => setTimeout(() => { try { openWorkspace(w.id, true); } catch (e) {} }, 8000 + i * 4000));
 });

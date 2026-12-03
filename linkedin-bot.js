@@ -61,13 +61,17 @@ async function signedAccounts() { const out = []; for (const a of accounts()) if
 const slug = u => { const m = String(u || '').match(/\/in\/([^/?#]+)/i); try { return m ? decodeURIComponent(m[1]).toLowerCase() : ''; } catch (e) { return m ? m[1].toLowerCase() : ''; } };
 const profileUrl = u => { const s = String(u || '').match(/\/in\/[^/?#]+/i); return s ? BASE + s[0] + '/' : ''; };
 
+const liShield = s => String(s.BAN_SHIELD || 'yes').toLowerCase() !== 'no';
+// LinkedIn shows these when it restricts an account or wants to check it is a person: every automatic action stops for 3 days
+const RESTRICTED = /(account (has been |is )?(temporarily )?restricted|we('|’)ve restricted|unusual activity|let('|’)s do a quick security check|verify (that )?you('|’)re (a )?human|too many requests|you('|’)ve reached the (weekly )?(invitation|connection) limit)/i;
 function settings(s) {
   const hours = String(s.LINKEDIN_CONNECT_HOURS || '10-18').match(/(\d+)\s*-\s*(\d+)/) || [0, 10, 18];
   return {
     on: String(s.LINKEDIN_AUTO_CONNECT || 'no').toLowerCase() === 'yes' && String(s.AGENT_ON || 'yes').toLowerCase() !== 'no',
-    perDay: (HARD_DAY = Math.max(1, Math.min(MAX_DAY, Number(s.LINKEDIN_CONNECT_PER_DAY) || 15)), HARD_WEEK = Math.max(1, Math.min(MAX_WEEK, Number(s.LINKEDIN_CONNECT_PER_WEEK) || 100)), HARD_DAY),
+    // ban shield: at most 20 requests a day and 80 a week per account (LinkedIn restricts accounts that go near its ~100 a week)
+    perDay: (HARD_DAY = Math.max(1, Math.min(liShield(s) ? 20 : MAX_DAY, Number(s.LINKEDIN_CONNECT_PER_DAY) || 15)), HARD_WEEK = Math.max(1, Math.min(liShield(s) ? 80 : MAX_WEEK, Number(s.LINKEDIN_CONNECT_PER_WEEK) || 100)), HARD_DAY),
     autoMessage: String(s.LINKEDIN_AUTO_MESSAGE || 'yes').toLowerCase() !== 'no',
-    msgPerDay: Math.max(1, Math.min(150, Number(s.LINKEDIN_MESSAGES_PER_DAY) || 60)),
+    msgPerDay: Math.max(1, Math.min(liShield(s) ? 40 : 150, Number(s.LINKEDIN_MESSAGES_PER_DAY) || 60)),
     note: String(s.LINKEDIN_CONNECT_NOTE || 'yes').toLowerCase() !== 'no',
     from: Number(hours[1]), to: Number(hours[2]),
   };
@@ -99,6 +103,14 @@ async function open(w, url) {
   const a = w.__acc || accounts()[0];
   if (/\/(login|authwall|checkpoint|uas\/login)/i.test(at)) { signedMap[a.id] = false; throw Object.assign(new Error(`LinkedIn signed out ${who(a)}. Click "Sign in" next to ${a.name} on the LinkedIn tasks page.`), { signOut: true, acc: a.id }); }
   if (/\/404|unavailable/i.test(at)) throw new Error('This LinkedIn profile is not available.');
+  const body = await w.webContents.executeJavaScript('String(document.body && document.body.innerText || "").slice(0, 6000)').catch(() => '');
+  // only a short page can be a restriction notice (a long profile page may mention these words in someone's About text)
+  if (body.length < 2500 && /\/(checkpoint|restricted|security)|feed|in\/|messaging/i.test(at) && RESTRICTED.test(body) && !/invitation|connection limit/i.test((body.match(RESTRICTED) || [''])[0])) {
+    ast(a.id).pausedUntil = Date.now() + 72 * 3600e3; save();
+    const msg = `LinkedIn showed a restriction or security check on ${who(a)}. Every automatic LinkedIn action on it stops for 3 days to protect the account. Open LinkedIn in your browser and complete any check it asks for.`;
+    log(msg, 'error'); try { engine._internals.alarm('linkedin', 'LinkedIn account protection: automation paused 3 days', msg); } catch (e) {}
+    throw Object.assign(new Error(msg), { signOut: true, acc: a.id, restricted: true });
+  }
 }
 // Runs a function inside the LinkedIn page with small helpers that also look inside LinkedIn's pop-up layers (shadow DOM).
 // Works with LinkedIn's 2026 profile layout (name in the page title, actions next to "More", Connect/Message as links)
@@ -310,10 +322,12 @@ async function sendMessage(r, text, a) {
 // only people who are really connected can get a LinkedIn message; someone skipped today is not tried again until tomorrow
 const isConnected = r => !!(r['Connected On'] || r['Message Sent On'] || ['Connected', 'Message Sent', 'Replied'].includes(r.Status) || String(r['Their Reply'] || '').trim());
 const skippedToday = r => String(r.Notes || '').includes(engine.today() + ': one-click send skipped');
+const PROFILE_GONE = 'this LinkedIn profile is not available any more (deleted or private)';
+const profileGone = r => String(r.Notes || '').includes(PROFILE_GONE);
 function messageTasks(rows) {
   const out = [];
   for (const r of rows) {
-    if (!slug(r['LinkedIn URL']) || !isConnected(r) || skippedToday(r)) continue;
+    if (!slug(r['LinkedIn URL']) || !isConnected(r) || skippedToday(r) || profileGone(r)) continue;
     if ((r.Status === 'Connected' || (keepStatus(r) && r['Connected On'] && !r['Message Sent On'] && !String(r['Queued Message'] || '').trim())) && String(r['First Message'] || '').trim()) out.push({ r, text: r['First Message'], kind: 'first message' });
     else if (String(r['Queued Message'] || '').trim()) out.push({ r, text: r['Queued Message'], kind: 'follow-up' });
     else if (r.Status === 'Replied' && String(r['Their Reply'] || '').trim() && String(r['Suggested Reply'] || '').trim()) out.push({ r, text: r['Suggested Reply'], kind: 'reply' });
@@ -348,6 +362,11 @@ async function sendAll(by) {
         } else { msgJob.failed++; await store.update('LinkedIn Leads', 'Lead ID', [{ key: t.r['Lead ID'], set: { Notes: note(t.r, `one-click send skipped: ${res.why} - please send it yourself`) } }]); log(`Skipped ${t.r.Name}: ${res.why}`, 'warn'); }
       } catch (e) {
         msgJob.failed++; log(`Could not message ${t.r.Name}: ${e.message}`, 'warn');
+        if (!e.signOut) {
+          const gone = /not available|404/i.test(e.message);
+          await store.update('LinkedIn Leads', 'Lead ID', [{ key: t.r['Lead ID'], set: { Notes: note(t.r, `one-click send skipped: ${gone ? PROFILE_GONE : e.message.slice(0, 80)} - please send it yourself`) } }]).catch(() => {});
+        }
+        if (e.restricted) break; // the account is protected: stop the whole run
         if (e.signOut) msgJob.last = e.message; // only that account stops; the others carry on
       } finally { busy = false; onChange(); }
       if (i < tasks.length - 1) await sleep(FAST ? 300 : rand(40e3, 90e3)); // slow, like a person
@@ -536,7 +555,7 @@ async function status() {
     pausedUntil: signed.length && !active.length ? signed.map(x => x.pausedUntil).sort()[0] : '',
     nextSendAt: st.nextSendAt > Date.now() ? new Date(st.nextSendAt).toISOString() : '',
     lastCheck: st.lastCheck ? new Date(st.lastCheck).toISOString() : '', lastResult: st.lastResult,
-    toSend: messageTasks(rows).length, connJob, msgToday: msgToday(rows), msgMax: HARD_MSG_DAY, msgJob,
+    toSend: messageTasks(rows).length, connJob, msgToday: msgToday(rows), msgMax: (HARD_MSG_DAY = s.msgPerDay), msgJob,
     accounts: list, maxAccounts: MAX_ACCOUNTS,
   };
 }
