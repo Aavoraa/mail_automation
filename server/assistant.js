@@ -204,7 +204,7 @@ function describe(name, args) {
 function prompt(user, history, snap, page) {
   const acts = allowed(user.role).map(([n, a]) => `- ${n}: ${a[0]}. args ${a[1]}`).join('\n');
   const convo = history.slice(-10).map(m => `${m.role === 'user' ? 'User' : 'Aavo'}: ${String(m.text).slice(0, 600)}`).join('\n');
-  return `You are Aavo, the friendly robot assistant inside the AAVORAA Lead Agent app (finds leads, emails them, LinkedIn outreach, replies, qualified leads). You talk to ${user.name} (${user.role}). They may write in English, Tamil or Tanglish: answer in the same language, short and clear (max 80 words), warm and helpful.
+  return `You are Aavo, the friendly robot assistant inside the LeadPilot AI app (finds leads, emails them, LinkedIn outreach, replies, qualified leads). You talk to ${user.name} (${user.role}). They may write in English, Tamil or Tanglish: answer in the same language, short and clear (max 80 words), warm and helpful.
 Current page: ${page || 'dashboard'}.
 Live numbers: ${JSON.stringify(snap)}
 Actions you can use (pick at most ONE):

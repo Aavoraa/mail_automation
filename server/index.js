@@ -9,7 +9,7 @@ const store = require('./store');
 const engine = require('./engine');
 const mail = require('./mail');
 const { gemini } = require('./ai');
-const { SETTINGS, STAGES, ROLES, TONES } = require('./schema');
+const { SETTINGS, STAGES, ROLES, TONES, TABS } = require('./schema');
 
 const PORT = Number(process.env.AAVORAA_PORT || 4780);
 const app = express();
@@ -18,7 +18,13 @@ app.use(express.json({ limit: '25mb' }));
 app.use((req, res, next) => { res.set('X-Frame-Options', 'DENY'); res.set('X-Content-Type-Options', 'nosniff'); next(); });
 
 // ---------------------------------------------------------------- auth
-const sessions = new Map();
+// logins are kept in a file of this business's folder, so restarting the app does not log anyone out (30 days, renewed while used)
+const SESSION_DAYS = 30, SESSION_MS = SESSION_DAYS * 864e5;
+const SESS_FILE = require('path').join(config.dir, 'sessions.json');
+const sessions = (() => { try { const now = Date.now(); return new Map(Object.entries(JSON.parse(require('fs').readFileSync(SESS_FILE, 'utf8'))).filter(([, s]) => s && s.user && s.exp > now)); } catch (e) { return new Map(); } })();
+let sessTimer = null;
+const saveSessions = () => { clearTimeout(sessTimer); sessTimer = setTimeout(() => { try { require('fs').writeFileSync(SESS_FILE, JSON.stringify(Object.fromEntries(sessions))); } catch (e) {} }, 1500); };
+{ const set = sessions.set.bind(sessions), del = sessions.delete.bind(sessions); sessions.set = (k, v) => { const r = set(k, v); saveSessions(); return r; }; sessions.delete = k => { const r = del(k); if (r) saveSessions(); return r; }; }
 const hash = (pw, salt = crypto.randomBytes(16).toString('hex')) => `scrypt$${salt}$${crypto.scryptSync(String(pw), salt, 64).toString('hex')}`;
 const verify = (pw, stored) => { try { const [, salt, h] = String(stored).split('$'); const a = Buffer.from(crypto.scryptSync(String(pw), salt, 64).toString('hex')), b = Buffer.from(h); return a.length === b.length && crypto.timingSafeEqual(a, b); } catch (e) { return false; } };
 const isLocal = req => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
@@ -26,7 +32,7 @@ const cookie = req => Object.fromEntries(String(req.headers.cookie || '').split(
 function sessionUser(req) {
   const t = cookie(req).aav_s; const s = t && sessions.get(t);
   if (!s || s.exp < Date.now()) { if (t) sessions.delete(t); return null; }
-  s.exp = Date.now() + 12 * 3600e3; return s.user;
+  const exp = Date.now() + SESSION_MS; if (exp - s.exp > 3600e3) saveSessions(); s.exp = exp; return s.user;
 }
 const need = (...roles) => (req, res, next) => {
   const u = sessionUser(req);
@@ -45,9 +51,20 @@ app.get('/api/state', wrap(async (req, res) => {
   const configured = config.isConfigured();
   let needsOwner = false, sheetError = null;
   if (configured) { try { needsOwner = !(await users()).length; } catch (e) { sheetError = e.message; } }
-  let brand = { name: 'AAVORAA', tagline: 'Beyond Possibilities', logo: config.get().brandLogo || '' };
-  if (configured && !sheetError) { try { const s = await store.settings(); brand = { ...brand, name: s.COMPANY || brand.name, tagline: s.TAGLINE || '' }; } catch (e) {} }
-  res.json({ configured, needsOwner, sheetError, isLocal: isLocal(req), user: sessionUser(req), roles: ROLES, version: require('../package.json').version, brand });
+  // self-heal: the "set up" flag went missing at a Windows start (seen twice). Re-read the saved file; if the business
+  // already has an owner login, the questionnaire was clearly done (it always comes first), so restore the flag.
+  if (!config.get().onboarded) {
+    config.reload();
+    if (!config.get().onboarded && configured && !sheetError && !needsOwner) { config.set({ onboarded: true }); engine.log('agent', 'The "setup finished" flag was missing at start and was restored (this business already has an owner login).', 'warn'); }
+    else if (config.get().onboarded) engine.log('agent', 'The "setup finished" flag was missing in memory at start; re-read from the saved settings.', 'warn');
+  }
+  const c0 = config.get(), ob = require('./onboard');
+  let brand = { name: (c0.onboarding && c0.onboarding.answers && c0.onboarding.answers.company) || (global.__AAV_WS__ && global.__AAV_WS__.id !== 'main' ? global.__AAV_WS__.name : 'AAVORAA'), tagline: 'Beyond Possibilities', logo: c0.brandLogo || '' }, mode = (c0.onboarding && c0.onboarding.plan && c0.onboarding.plan.app_mode) || 'consult';
+  if (configured && !sheetError) {
+    if (c0.onboardPending) await ob.apply(); // questionnaire answered before the storage was connected
+    try { const s = await store.settings(); brand = { ...brand, name: s.COMPANY || brand.name, tagline: s.TAGLINE || '' }; mode = s.APP_MODE || mode; } catch (e) {}
+  }
+  res.json({ configured, needsOwner, sheetError, isLocal: isLocal(req), user: sessionUser(req), roles: ROLES, version: require('../package.json').version, brand, mode, onboarded: !!c0.onboarded, workspace: global.__AAV_WS__ ? { id: global.__AAV_WS__.id, name: global.__AAV_WS__.name } : null });
 }));
 
 app.post('/api/login', wrap(async (req, res) => {
@@ -59,9 +76,9 @@ app.post('/api/login', wrap(async (req, res) => {
   if (!u || String(u.Active).toLowerCase() !== 'yes' || !verify(password, u['Password Hash'])) { tries.push(now); loginTries.set(ip, tries); return res.status(401).json({ error: 'Wrong username or password.' }); }
   const token = crypto.randomBytes(32).toString('hex');
   const user = { username: u.Username, name: u.Name || u.Username, role: u.Role };
-  sessions.set(token, { user, exp: now + 12 * 3600e3 });
+  sessions.set(token, { user, exp: now + SESSION_MS });
   store.update('Users', 'Username', [{ key: u.Username, set: { 'Last Login': new Date().toISOString().slice(0, 16).replace('T', ' ') } }]).catch(() => {});
-  res.set('Set-Cookie', `aav_s=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`);
+  res.set('Set-Cookie', `aav_s=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`);
   res.json({ user });
 }));
 app.post('/api/logout', (req, res) => { const t = cookie(req).aav_s; if (t) sessions.delete(t); res.set('Set-Cookie', 'aav_s=; Path=/; Max-Age=0'); res.json({ ok: true }); });
@@ -222,6 +239,56 @@ app.post('/api/connections/supabase/move', wrap(async (req, res) => {
   engine.log('agent', 'Data storage switched to Supabase. ' + report.join('; '));
   res.json({ ok: true, msg: 'Done. The app now saves everything to Supabase. ' + report.join(' · '), report });
 }));
+// ---------------------------------------------------------------- business accounts (each with its own data, database and logins)
+const WSR = require('./workspaces');
+app.get('/api/workspaces', wrap(async (req, res) => {
+  if (!sessionUser(req) && !isLocal(req)) return res.status(401).json({ error: 'Log in first.' });
+  const W = global.__AAV_WS__;
+  if (!W) return res.json({ current: 'main', desktop: false, list: [{ id: 'main', name: (await store.settings().catch(() => ({}))).COMPANY || 'This business', port: PORT, current: true }] });
+  res.json({ current: W.id, desktop: true, canAdd: isLocal(req) && (!sessionUser(req) ? false : sessionUser(req).role === 'owner'), list: WSR.read(W.base).map(w => ({ id: w.id, name: w.name, port: w.port, created: w.created, current: w.id === W.id })) });
+}));
+app.post('/api/workspaces', wrap(async (req, res) => {
+  const W = global.__AAV_WS__; if (!W) throw new Error('Business accounts work in the Windows app.');
+  if (!isLocal(req) || !sessionUser(req) || sessionUser(req).role !== 'owner') return res.status(403).json({ error: 'Only the owner, on the main PC, can add a business account.' });
+  const w = WSR.add(W.base, (req.body || {}).name);
+  engine.log('agent', `Business account added: ${w.name} (its own data folder, database and logins)`);
+  res.json({ ok: true, id: w.id, name: w.name, port: w.port });
+}));
+app.post('/api/workspaces/:id/open', wrap(async (req, res) => {
+  const W = global.__AAV_WS__; if (!W || !global.desktop || !global.desktop.openWorkspace) throw new Error('Business accounts work in the Windows app.');
+  if (!isLocal(req)) return res.status(403).json({ error: 'Open it on the main PC, or use its own address.' });
+  if (!sessionUser(req) && config.get().onboarded && config.isConfigured()) return res.status(401).json({ error: 'Log in first.' });
+  global.desktop.openWorkspace(String(req.params.id)); res.json({ ok: true });
+}));
+// ---------------------------------------------------------------- company questionnaire (before login)
+// Open before login only on the main PC and only until it is answered; afterwards only the owner can run it again.
+const canOnboard = req => (!config.get().onboarded && isLocal(req)) || (sessionUser(req) && sessionUser(req).role === 'owner');
+const onb = require('./onboard');
+app.get('/api/onboard', wrap(async (req, res) => { if (!canOnboard(req)) return res.status(403).json({ error: 'Only the owner can change the company questionnaire.' }); res.json({ answers: await onb.prefill(), done: !!config.get().onboarded }); }));
+app.post('/api/onboard/analyze', wrap(async (req, res) => { if (!canOnboard(req)) return res.status(403).json({ error: 'Not allowed.' }); res.json(await onb.analyzeSite((req.body || {}).url, await store.settings().catch(() => ({})))); }));
+app.post('/api/onboard/brochure', wrap(async (req, res) => {
+  if (!canOnboard(req)) return res.status(403).json({ error: 'Not allowed.' });
+  const b = req.body || {}; if (!/^(application\/pdf|image\/(png|jpeg|webp)|text\/plain)$/.test(String(b.mime || ''))) throw new Error('Use a PDF (or an image / text file) of your brochure.');
+  res.json(await onb.readBrochure(String(b.base64 || ''), b.mime));
+}));
+app.post('/api/onboard/questions', wrap(async (req, res) => {
+  if (!canOnboard(req)) return res.status(403).json({ error: 'Not allowed.' });
+  const a = (req.body || {}).answers || {}; if (!String(a.company || '').trim() || !String(a.sells || '').trim()) throw new Error('Fill in your company name and what you sell first.');
+  config.set({ onboarding: { ...(config.get().onboarding || {}), answers: a } });
+  res.json(await onb.questions(a, await store.settings().catch(() => ({}))));
+}));
+app.post('/api/onboard/plan', wrap(async (req, res) => {
+  if (!canOnboard(req)) return res.status(403).json({ error: 'Not allowed.' });
+  const b = req.body || {}; res.json(await onb.plan(b.answers || {}, b.followUp || [], await store.settings().catch(() => ({}))));
+}));
+app.post('/api/onboard/finish', wrap(async (req, res) => {
+  if (!canOnboard(req)) return res.status(403).json({ error: 'Not allowed.' });
+  const b = req.body || {}, a = b.answers || {}, p = b.plan || {};
+  if (!String(a.company || '').trim() || !String(p.what_we_sell || '').trim() || !String(p.industries || '').trim() || !String(p.cities || '').trim()) throw new Error('Company, what you sell, the businesses to find and the places are needed.');
+  const r = await onb.finish(a, b.followUp || [], { ...onb.basicPlan(a), ...p });
+  engine.log('agent', 'Company questionnaire saved: ' + (p.app_mode || '') + ' dashboard' + (r.saved ? '' : ' (settings are written once the storage is connected)'));
+  res.json({ ok: true, ...r });
+}));
 app.post('/api/setup/owner', wrap(async (req, res) => {
   if (!isLocal(req)) throw new Error('Create the owner account on the main PC.');
   if (!config.isConfigured()) throw new Error('Finish the connections first.');
@@ -242,6 +309,14 @@ function lanUrls() {
 }
 
 // ---------------------------------------------------------------- dashboard
+// sales: deals won and their value; booking: upcoming bookings (date in "Timeline") and bookings this month
+function modeStats(s, qual, hot) {
+  const num = v => { const m = String(v || '').replace(/,/g, '').match(/\d+(\.\d+)?/); return m ? Number(m[0]) : 0; };
+  const day = today(), month = day.slice(0, 7);
+  const dated = qual.map(q => ({ q, when: String(q.Timeline || '').replace('T', ' ').slice(0, 16) })).filter(x => /^\d{4}-\d\d-\d\d/.test(x.when));
+  return { type: s.APP_MODE || 'consult', bookingLink: !!s.BOOKING_LINK, dealValue: qual.reduce((t, q) => t + num(q.Budget), 0), dealsMonth: qual.filter(q => String(q['Confirmed On'] || q['Date Qualified'] || '').startsWith(month)).length,
+    pipelineValue: hot.reduce((t, q) => t + num(q.Budget), 0), upcoming: dated.filter(x => x.when.slice(0, 10) >= day).sort((a, b) => a.when.localeCompare(b.when)).slice(0, 8).map(x => ({ when: x.when, name: x.q['Business Name'] || x.q['Contact Name'], service: x.q['Service Needed'] || '', id: x.q['Lead ID'] })) };
+}
 app.get('/api/dashboard', need(), wrap(async (req, res) => {
   const [s, raw, allQ, li, reps] = await Promise.all([store.settings(), store.read('Raw Leads'), store.read('Qualified Leads'), store.read('LinkedIn Leads'), store.read('Replies').catch(() => [])]);
   // a "reply" is a real person writing back (email or LinkedIn): bounces and automatic messages are counted separately
@@ -262,11 +337,13 @@ app.get('/api/dashboard', need(), wrap(async (req, res) => {
   const by = (arr, k) => arr.reduce((m, r) => { const v = String(r[k] || 'Unknown'); m[v] = (m[v] || 0) + 1; return m; }, {});
   const c = f => raw.filter(f).length;
   const lim = engine.dailyLimit(s);
+  // today's limit = the sum of every inbox that can send (paused / turned-off inboxes do not count)
+  const todayAll = engine.inboxHealth(s).filter(i => !i.paused).reduce((t, i) => t + Number(i.limit || 0), 0);
   res.json({
-    agent: { on: ['yes', 'on', 'true', '1'].includes(String(s.AGENT_ON).toLowerCase()), replyMode: s.REPLY_MODE, tone: s.TONE, todayLimit: lim.limit, sentToday: engine.sentOn(raw, today()), started: lim.started, startDate: s.START_DATE, sheetUrl: config.get().sheetUrl },
+    agent: { on: ['yes', 'on', 'true', '1'].includes(String(s.AGENT_ON).toLowerCase()), replyMode: s.REPLY_MODE, tone: s.TONE, todayLimit: todayAll || lim.limit, sentToday: engine.sentOn(raw, today()), started: lim.started, startDate: s.START_DATE, sheetUrl: config.get().sheetUrl, storage: config.get().storage || 'sheet' },
     totals: { raw: raw.length, withEmail: c(r => r.Email), emailed: c(r => r['Pitched On']), replied: repliedLeads.size + liReplied.length, repliedEmail: repliedLeads.size, repliedLinkedIn: liReplied.length, automatic: reps.filter(r => r.Category === 'automatic').length, waitingAnswer: people.filter(r => /please answer|Not sent/i.test(r['Reply Status'] || '')).length, interested: hot.length, qualified: qual.length, linkedin: li.length, linkedinToConnect: li.filter(r => r.Status === 'To Connect').length, bounced: c(r => r.Status === 'Bounced'), doNotContact: c(r => r.Status === 'Do Not Contact'), waiting: c(r => r.Status === 'New') },
     series, rawStatus: by(raw, 'Status'), services: allQ.length ? by(allQ, 'Service Needed') : by(raw.filter(r => r['Best Service']), 'Best Service'), countries: by(raw, 'Country'),
-    recentQualified: qual.slice(-8).reverse(), recentInterested: hot.slice(-8).reverse(),
+    recentQualified: qual.slice(-8).reverse(), recentInterested: hot.slice(-8).reverse(), mode: modeStats(s, qual, hot),
   });
 }));
 
@@ -285,11 +362,62 @@ app.post('/api/leads/pitch', need('owner', 'leader'), wrap(async (req, res) => {
   const now = Math.min(left, ids.length);
   res.json({ ok: true, msg: now ? `Pitching ${now} of these ${ids.length} lead(s) now, one by one (about 30 seconds apart) from your inboxes.${ids.length > now ? ` Today's limit allows ${now}; for the other ${ids.length - now}, click the button again tomorrow (otherwise they wait in the normal queue, behind your imported list).` : ''} Progress: Agent activity.` : `Today's sending limit is used up on every inbox, so these ${ids.length} wait for tomorrow. Add more Gmails to send more a day.` });
 }));
-app.get('/api/leads/raw', need('owner', 'leader'), wrap(async (req, res) => res.json(strip(await store.read('Raw Leads')).reverse())));
+app.get('/api/leads/raw', need('owner', 'leader'), wrap(async (req, res) => { const s = await store.settings(), rules = engine.qualRules(s); res.json(strip(await store.read('Raw Leads')).reverse().map(r => ({ ...r, Stage: engine.leadStage(r, s, rules) }))); }));
+// ---- pitch approvals: pitches the AI wrote that wait for the owner (PITCH_MODE approve), or are kept (generate)
+app.get('/api/approvals', need('owner', 'leader'), wrap(async (req, res) => {
+  const s = await store.settings(), raw = await store.read('Raw Leads');
+  res.json({ mode: s.PITCH_MODE || 'auto', list: strip(raw.filter(r => ['Awaiting Approval', 'Pitch Ready'].includes(r.Status))).map(r => ({ id: r['Lead ID'], business: r['Business Name'], contact: r['Contact Name'], email: r.Email, city: r.City, industry: r.Industry, fit: r['Fit Score'], from: r['Sent From'], subject: r['Pitch Subject'], body: r['Pitch Draft'], status: r.Status, website: r.Website })) });
+}));
+app.post('/api/approvals', need('owner', 'leader'), wrap(async (req, res) => {
+  const b = req.body || {}, ids = new Set((b.ids || []).map(String)), edits = b.edits || {}, raw = await store.read('Raw Leads', true);
+  const pick = raw.filter(r => ids.has(r['Lead ID']) && ['Awaiting Approval', 'Pitch Ready'].includes(r.Status));
+  if (!pick.length) throw new Error('Nothing to ' + (b.action === 'reject' ? 'reject' : 'approve') + '.');
+  const st = b.action === 'reject' ? 'Rejected' : 'Approved';
+  await store.update('Raw Leads', 'Lead ID', pick.map(r => { const e = edits[r['Lead ID']] || {}; return { key: r['Lead ID'], set: { Status: st, ...(e.subject !== undefined ? { 'Pitch Subject': String(e.subject).slice(0, 200) } : {}), ...(e.body !== undefined ? { 'Pitch Draft': String(e.body).slice(0, 5000) } : {}), Notes: [r.Notes, `${today()}: pitch ${st.toLowerCase()} by ${req.user.name}`].filter(Boolean).join(' | ').slice(-1500) } }; }));
+  engine.log('send', `${req.user.name} ${st.toLowerCase()} ${pick.length} pitch(es)`);
+  if (st === 'Approved' && b.sendNow) engine.run('send', { force: true, ids: pick.map(r => r['Lead ID']) }).then(m => engine.log('send', 'Approved pitches: ' + m)).catch(() => {});
+  res.json({ ok: true, n: pick.length, msg: st === 'Approved' ? `${pick.length} pitch(es) approved: they go out ${b.sendNow ? 'now, one by one,' : 'with the next sending runs'} within today's limit.` : `${pick.length} pitch(es) rejected: those leads are not emailed.` });
+}));
 app.post('/api/leads/qualified/:id/confirm', need('owner', 'leader'), wrap(async (req, res) => res.json({ ok: true, ...(await engine.confirmQualified(req.params.id, req.body || {}, req.user.name)) })));
 app.post('/api/leads/qualified/:id/unconfirm', need('owner', 'leader'), wrap(async (req, res) => { await engine.unconfirmQualified(req.params.id, req.user.name); res.json({ ok: true }); }));
 app.get('/api/leads/qualified', need('owner', 'leader'), wrap(async (req, res) => res.json(strip(await store.read('Qualified Leads')).reverse())));
 app.get('/api/leads/linkedin', need(), wrap(async (req, res) => res.json(strip(await store.read('LinkedIn Leads')).reverse())));
+// ---- download leads as Excel (.xlsx) or CSV: one list (optionally only the rows shown on the page), or every list in one file
+const EXPORTS = {
+  raw: ['Email leads', 'Raw Leads', ['owner', 'leader']],
+  qualified: ['Interested & qualified', 'Qualified Leads', ['owner', 'leader']],
+  linkedin: ['LinkedIn leads', 'LinkedIn Leads', null],
+  replies: ['Replies', 'Replies', ['owner', 'leader']],
+};
+app.post('/api/leads/export', need(), wrap(async (req, res) => {
+  const b = req.body || {}, list = String(b.list || 'all'), csv = b.format === 'csv';
+  const keys = list === 'all' ? Object.keys(EXPORTS).filter(k => !EXPORTS[k][2] || EXPORTS[k][2].includes(req.user.role)) : [list];
+  if (!keys.length || keys.some(k => !EXPORTS[k])) throw new Error('Unknown list.');
+  if (keys.some(k => EXPORTS[k][2] && !EXPORTS[k][2].includes(req.user.role))) return res.status(403).json({ error: 'You do not have access to this.' });
+  if (csv && keys.length > 1) throw new Error('CSV holds one list: choose Excel to download every list.');
+  const s = await store.settings(), rules = engine.qualRules(s), ids = Array.isArray(b.ids) ? new Set(b.ids.map(String)) : null;
+  const sheets = [];
+  for (const k of keys) {
+    const [title, tab] = EXPORTS[k];
+    let rows = strip(await store.read(tab)).reverse();
+    if (ids && keys.length === 1) rows = rows.filter(r => ids.has(String(r['Lead ID'] || r['Reply ID'] || '')));
+    if (k === 'raw') rows = rows.map(r => ({ ...r, Stage: engine.leadStage(r, s, rules) }));
+    const cols = [...new Set([...(TABS[tab] || []), ...(k === 'raw' ? ['Stage'] : []), ...rows.flatMap(r => Object.keys(r))])];
+    sheets.push([title, cols, rows.map(r => cols.map(c => { const v = r[c] === undefined || r[c] === null ? '' : String(r[c]); return v.length > 32000 ? v.slice(0, 32000) + '…' : v; }))]);
+  }
+  const day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const name = `${String(s.COMPANY || 'Leads').replace(/[^\w .&-]+/g, '').trim() || 'Leads'} - ${keys.length > 1 ? 'All leads' : sheets[0][0]} - ${day}.${csv ? 'csv' : 'xlsx'}`;
+  let buf;
+  if (csv) buf = Buffer.from('\ufeff' + XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet([sheets[0][1], ...sheets[0][2]])), 'utf8');
+  else {
+    const wb = XLSX.utils.book_new();
+    for (const [title, cols, data] of sheets) { const ws = XLSX.utils.aoa_to_sheet([cols, ...data]); ws['!cols'] = cols.map(c => ({ wch: Math.min(40, Math.max(10, c.length + 2)) })); XLSX.utils.book_append_sheet(wb, ws, title.slice(0, 31)); }
+    buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  }
+  engine.log('agent', `${req.user.name} downloaded ${keys.length > 1 ? 'all leads' : sheets[0][0].toLowerCase()} (${sheets.reduce((t, x) => t + x[2].length, 0)} rows)`);
+  res.set({ 'Content-Type': csv ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(name)}` });
+  res.send(buf);
+}));
 const RAW_STATUSES = ['New', 'Pitched', 'Follow-up 1', 'Follow-up 2', 'Replied', 'Interested', 'Not Interested', 'Do Not Contact', 'Bounced', 'No Email', 'Low Fit', 'Send Failed', 'Bad Email'];
 const LI_STATUSES = ['To Connect', 'Request Sent', 'Connected', 'Message Sent', 'Replied', 'Interested', 'Not Interested'];
 // "Don't contact": by selected leads, by pasted emails / domains (kept on the list, so new or re-imported leads are skipped too),
@@ -343,12 +471,25 @@ app.post('/api/leads/qualified/:id/reply', need('owner', 'leader'), wrap(async (
 const liKey = r => r['Lead ID'] + ':' + String(r['Their Reply'] || '').length;
 app.get('/api/notify', need(), wrap(async (req, res) => {
   const mailOk = req.user.role !== 'linkedin';
-  const [rep, li, qual] = await Promise.all([mailOk ? store.read('Replies') : [], store.read('LinkedIn Leads'), mailOk ? store.read('Qualified Leads') : []]);
+  const [rep, li, qual, raw, s] = await Promise.all([mailOk ? store.read('Replies') : [], store.read('LinkedIn Leads'), mailOk ? store.read('Qualified Leads') : [], mailOk ? store.read('Raw Leads') : [], store.settings()]);
+  // all inboxes that are on have sent today's emails: one alert a day
+  const full = [];
+  if (mailOk) {
+    const day = today(), main = (require('./mail').accounts()[0] || {}).user, on = engine.inboxHealth(s).filter(i => !i.off);
+    const sent = u => raw.filter(r => String(r['Sent From'] || main).toLowerCase() === u && [r['Pitched On'], r['Follow-up 1 On'], r['Follow-up 2 On']].map(String).includes(day)).length;
+    const cap = on.filter(i => !i.paused).reduce((t, i) => t + i.limit, 0), done = on.reduce((t, i) => t + sent(i.user), 0);
+    if (cap > 0 && done >= cap) full.push({ id: 'full-' + day, who: 'Email limit reached', text: `All inboxes sent today's emails (${done} of ${cap}). Sending starts again tomorrow.` });
+  }
   res.json({
+    popups: String(s.NOTIFY_POPUPS ?? 'quality,full').toLowerCase().split(/[\s,]+/).filter(Boolean),
+    quality: raw.filter(r => r.Quality === 'yes').slice(-300).map(r => ({ id: r['Lead ID'], who: r['Business Name'] || r.Email, text: [r['Fit Score'] ? 'Fit ' + r['Fit Score'] + '/10' : '', r.Industry, r.City].filter(Boolean).join(' · ') })),
+    full,
+    // ready to buy (Hot): its own pop-up for the team head
+    hot: qual.filter(r => r['Lead Score'] === 'Hot' && r.Stage !== 'Qualified').map(r => ({ id: 'hot-' + r['Lead ID'], who: r['Business Name'] || r['Contact Name'], text: (r['Service Needed'] ? r['Service Needed'] + ' - ' : '') + (r.Summary || '') })),
     gmail: rep.filter(r => r.Category !== 'automatic').map(r => ({ id: r['Reply ID'], who: r['Contact Name'] || r['Business Name'] || r.From, text: String(r['Their Message'] || '').slice(0, 120) })),
     linkedin: li.filter(r => String(r['Their Reply'] || '').trim()).map(r => ({ id: liKey(r), who: r.Name, text: String(r['Their Reply']).slice(0, 120) })),
     accepted: li.filter(r => r.Status === 'Connected').map(r => ({ id: r['Lead ID'], who: r.Name, text: 'Accepted your connection request. Send them the first message.' })),
-    alarm: engine.alarms().slice(0, 60).map(a => ({ id: a.id, who: a.title, text: a.text })),
+    alarm: engine.alarms().filter(a => a.kind !== 'inbox').slice(0, 60).map(a => ({ id: a.id, who: a.title, text: a.text })),
     qualified: qual.filter(r => r.Stage !== 'Qualified').map(r => ({ id: r['Lead ID'], who: r['Business Name'] || r['Contact Name'], text: r.Summary || r['Service Needed'] || '' })),
   });
 }));
@@ -356,6 +497,7 @@ app.get('/api/notify', need(), wrap(async (req, res) => {
 // LinkedIn auto-connect (runs in the Windows app on the main PC)
 app.get('/api/linkedin/bot', need(), wrap(async (req, res) => res.json(global.liBot ? await global.liBot.status() : { available: false })));
 app.post('/api/linkedin/bot/sendall', need(), wrap(async (req, res) => { if (!global.liBot) throw new Error('Only in the Windows app on the main PC.'); res.json({ ok: true, msg: await global.liBot.sendAll(req.user.name) }); }));
+app.post('/api/linkedin/bot/check', need(), wrap(async (req, res) => { if (!global.liBot) throw new Error('Only in the Windows app on the main PC.'); global.liBot.runNow().then(m => engine.log('linkedin', `Check now (${req.user.name}): ${m || 'done'}`)).catch(() => {}); res.json({ ok: true, msg: 'Checking LinkedIn now: who accepted, who replied, and sending what is ready. The board updates in a few minutes.' }); }));
 app.post('/api/linkedin/bot/run', need('owner'), wrap(async (req, res) => { if (!global.liBot) throw new Error('Only in the Windows app.'); res.json({ ok: true, msg: await global.liBot.runNow() }); }));
 app.post('/api/linkedin/bot/signin', need('owner'), wrap(async (req, res) => { if (!global.liBot) throw new Error('Only in the Windows app.'); global.liBot.signIn((req.body || {}).id || 'main'); res.json({ ok: true }); }));
 app.post('/api/linkedin/bot/signout', need('owner'), wrap(async (req, res) => { if (!global.liBot) throw new Error('Only in the Windows app.'); await global.liBot.signOut((req.body || {}).id || 'main'); res.json({ ok: true }); }));
@@ -387,13 +529,15 @@ app.patch('/api/inboxes/:user', need('owner'), wrap(async (req, res) => {
   const ch = {};
   if (b.perDay !== undefined) { ch.perDay = b.perDay === '' ? 0 : Math.round(Number(b.perDay)); if (!(ch.perDay >= 0 && ch.perDay <= 500)) throw new Error('Emails per day must be between 1 and 500 (Gmail stops at 500).'); }
   if (b.warmup !== undefined) ch.warmup = b.warmup === 'no' ? 'no' : b.warmup === 'yes' ? 'yes' : '';
+  if (b.off !== undefined) ch.off = !!b.off;
   if (b.senderName !== undefined) ch.senderName = String(b.senderName).replace(/\s+/g, ' ').trim().slice(0, 60);
   if (b.senderTitle !== undefined) ch.senderTitle = String(b.senderTitle).replace(/\s+/g, ' ').trim().slice(0, 80);
   if (b.senderLinkedIn !== undefined) { let l = String(b.senderLinkedIn).trim(); if (l && !/linkedin\.com\/in\/[^/?#\s]+/i.test(l)) throw new Error('Paste the LinkedIn profile link, like https://www.linkedin.com/in/your-name'); if (l && !/^https?:/i.test(l)) l = 'https://' + l.replace(/^\/+/, ''); ch.senderLinkedIn = l.split(/[?#]/)[0]; }
-  const MAIN = { perDay: 'mainPerDay', warmup: 'mainWarmup', senderName: 'mainSenderName', senderTitle: 'mainSenderTitle', senderLinkedIn: 'mainSenderLinkedIn' };
+  const MAIN = { off: 'mainOff', perDay: 'mainPerDay', warmup: 'mainWarmup', senderName: 'mainSenderName', senderTitle: 'mainSenderTitle', senderLinkedIn: 'mainSenderLinkedIn' };
   if (u === String(c.gmailUser || '').toLowerCase()) config.set(Object.fromEntries(Object.entries(ch).map(([k, v]) => [MAIN[k], v])));
   else if ((c.extraInboxes || []).some(x => x.user === u)) config.set({ extraInboxes: c.extraInboxes.map(x => x.user === u ? { ...x, ...ch } : x) });
   else throw new Error('Inbox not found');
+  if (b.off !== undefined) { if (!b.off) engine.resumeInbox(u); engine.log('send', `${req.user.name} turned ${b.off ? 'OFF' : 'ON'} the inbox ${u}`); }
   res.json({ ok: true });
 }));
 app.post('/api/inboxes/:user/resume', need('owner'), wrap(async (req, res) => { engine.resumeInbox(String(req.params.user).toLowerCase()); res.json({ ok: true }); }));
@@ -739,6 +883,9 @@ app.patch('/api/users/:u', need('owner'), wrap(async (req, res) => {
 }));
 
 // ---------------------------------------------------------------- agent
+// AI advisor & risk manager: the brief, the risks and what it fixed by itself
+app.get('/api/advisor', need('owner', 'leader'), wrap(async (req, res) => res.json(engine.advisor() || {})));
+app.post('/api/advisor/run', need('owner', 'leader'), wrap(async (req, res) => { const msg = await engine.advisorRun(await store.settings(), { force: true }); res.json({ ok: true, msg, advisor: engine.advisor() }); }));
 app.get('/api/agent', need('owner', 'leader'), wrap(async (req, res) => res.json({ jobs: engine.status(), logs: engine.logs.slice(0, 200), desktop: !!global.desktop, autoStart: global.desktop ? global.desktop.getAutoStart() : false })));
 app.post('/api/agent/run/:id', need('owner'), wrap(async (req, res) => {
   if (!engine.JOBS[req.params.id]) throw new Error('Unknown job');
@@ -769,5 +916,5 @@ function listen() {
     srv.on('error', reject);
   });
 }
-if (require.main === module) listen().then(() => console.log(`AAVORAA Lead Agent on http://localhost:${PORT}`));
+if (require.main === module) listen().then(() => console.log(`LeadPilot AI on http://localhost:${PORT}`));
 module.exports = { listen, PORT, app };

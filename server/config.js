@@ -30,6 +30,8 @@ let cache = load();
 module.exports = {
   dir: DIR,
   get: () => cache,
+  // re-read the saved file: anything saved there that this copy is missing comes back (memory wins for keys it already has)
+  reload() { const disk = load(); cache = { ...disk, ...cache }; for (const k of Object.keys(disk)) if (cache[k] === undefined || cache[k] === null || cache[k] === false) cache[k] = disk[k]; return cache; },
   set(patch) { cache = { ...cache, ...patch }; save(cache); return cache; },
   isConfigured: () => !!((cache.storage === 'supabase' ? cache.supabaseUrl && cache.supabaseKey : cache.sheetUrl && cache.serviceAccount) && cache.gmailUser && cache.gmailAppPassword),
   loadState() { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { return {}; } },

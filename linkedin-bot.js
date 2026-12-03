@@ -195,16 +195,19 @@ async function recentConnections(a) {
   } finally { w.destroy(); }
 }
 
+// who gets a connection request: "To Connect" prospects, and Interested leads never connected on LinkedIn (they keep "Interested")
+const keepStatus = r => r.Status === 'Interested';
+const wantsConnect = r => !!slug(r['LinkedIn URL']) && !/auto-connect skipped \(v2\)/i.test(String(r.Notes || '')) && (r.Status === 'To Connect' || (keepStatus(r) && !r['Request Sent On'] && !r['Connected On'] && !r['Message Sent On'] && !String(r['Their Reply'] || '').trim()));
 const note = (r, ...t) => [r.Notes, `${engine.today()}: ${t.join(' ')}`].filter(Boolean).join(' | ').slice(0, 1000);
 async function setRow(r, set) { await store.update('LinkedIn Leads', 'Lead ID', [{ key: r['Lead ID'], set }]); onChange(); }
 
 // ---------------------------------------------------------------- the two jobs
 async function checkAccepted(rows) {
-  const waitingAll = rows.filter(r => r.Status === 'Request Sent' && slug(r['LinkedIn URL']));
+  const waitingAll = rows.filter(r => (r.Status === 'Request Sent' || (keepStatus(r) && r['Request Sent On'] && !r['Connected On'])) && slug(r['LinkedIn URL']));
   st.lastCheck = Date.now(); save();
   if (!waitingAll.length) return 0;
   let n = 0;
-  const accepted = async (r, a) => { await setRow(r, { Status: 'Connected', 'Connected On': engine.today(), Notes: note(r, `accepted the connection request${a.main ? '' : ' (' + a.name + ')'}`) }); n++; log(`${r.Name} accepted ${a.main ? 'your' : a.name + "'s"} connection request - send them the first message`); };
+  const accepted = async (r, a) => { await setRow(r, { Status: keepStatus(r) ? r.Status : 'Connected', 'Connected On': engine.today(), Notes: note(r, `accepted the connection request${a.main ? '' : ' (' + a.name + ')'}`) }); n++; log(`${r.Name} accepted ${a.main ? 'your' : a.name + "'s"} connection request - send them the first message`); };
   for (const a of accounts()) {
     const waiting = waitingAll.filter(r => rowAcc(r) === a.id);
     if (!waiting.length || !(await checkSignedIn(a))) continue; // that account is signed out: checked again after it signs in
@@ -228,8 +231,8 @@ async function checkAccepted(rows) {
 async function connectNext(s, rows, a) {
   if (!a) { await signedAccounts(); a = usable(rows, s)[0]; }
   if (!a) return '';
-  const queue = rows.filter(r => r.Status === 'To Connect' && slug(r['LinkedIn URL']) && !/auto-connect skipped \(v2\)/i.test(String(r.Notes || '')))
-    .sort((x, y) => Number(y['Fit Score'] || 0) - Number(x['Fit Score'] || 0));
+  const queue = rows.filter(wantsConnect)
+    .sort((x, y) => keepStatus(y) - keepStatus(x) || Number(y['Fit Score'] || 0) - Number(x['Fit Score'] || 0)); // interested leads first
   const r = queue[0]; if (!r) return '';
   const tag = a.main ? '' : ` (from ${a.name}'s LinkedIn)`;
   let res;
@@ -238,10 +241,10 @@ async function connectNext(s, rows, a) {
   const day = engine.today(), A = ast(a.id);
   if (res.result === 'sent' || res.result === 'pending') {
     A.fails = 0; save();
-    await setRow(r, { Status: 'Request Sent', 'Request Sent On': day, 'LinkedIn Account': a.id, 'Handled By': 'Auto-connect' + (a.main ? '' : ` (${a.name})`), Notes: note(r, res.result === 'pending' ? 'request was already pending' : `connection request sent automatically${res.withNote ? ' with the note' : ' without a note'}${tag}`) });
+    await setRow(r, { Status: keepStatus(r) ? r.Status : 'Request Sent', 'Request Sent On': day, 'LinkedIn Account': a.id, 'Handled By': 'Auto-connect' + (a.main ? '' : ` (${a.name})`), Notes: note(r, res.result === 'pending' ? 'request was already pending' : `connection request sent automatically${res.withNote ? ' with the note' : ' without a note'}${tag}`) });
     return `Connection request sent to ${r.Name}${tag}${res.result === 'sent' && !res.withNote && s.note ? ' (without a note: LinkedIn allows only a few notes a month on free accounts)' : ''}`;
   }
-  if (res.result === 'connected') { await setRow(r, { Status: 'Connected', 'Connected On': day, 'LinkedIn Account': a.id, Notes: note(r, 'already connected' + tag) }); return `${r.Name} is already a connection${tag} - send them the first message`; }
+  if (res.result === 'connected') { await setRow(r, { Status: keepStatus(r) ? r.Status : 'Connected', 'Connected On': day, 'LinkedIn Account': a.id, Notes: note(r, 'already connected' + tag) }); return `${r.Name} is already a connection${tag} - send them the first message`; }
   if (res.result === 'limit') {
     A.pausedUntil = Date.now() + 7 * 86400e3; save();
     const next = accounts().find(x => x.id !== a.id && signedMap[x.id] && !isPaused(x));
@@ -296,15 +299,22 @@ async function sendMessage(r, text, a) {
     const sent = await waitFor(w, `const s = btns().find(el => /msg-form__send|send-button/.test(String(el.className)) || (el.type === 'submit' && /send/i.test(lab(el))) || /^send$/i.test(txt(el)) || /^send$/i.test((el.getAttribute('aria-label') || '').trim())); if (s) { click(s); return true; } return false;`, 6000);
     if (!sent) return { result: 'skip', why: 'could not find the Send button' };
     await sleep(rand(2000, 3200));
+    // LinkedIn empties the box when the message really went out; text still in the box = not sent
+    let left = await run(w, `const b = ${BOX}; return b ? txt(b) : '';`).catch(() => '');
+    if (String(left || '').length > 15) { await sleep(3000); left = await run(w, `const b = ${BOX}; return b ? txt(b) : '';`).catch(() => ''); }
+    if (String(left || '').length > 15) return { result: 'skip', why: 'LinkedIn did not send it (the text stayed in the message box)' };
     const last = await run(w, LAST_MSG);
     return { result: 'sent', verified: last.text && String(text).slice(0, 40).trim().startsWith(last.text.slice(0, 40).trim().slice(0, 20)) };
   } finally { w.destroy(); }
 }
+// only people who are really connected can get a LinkedIn message; someone skipped today is not tried again until tomorrow
+const isConnected = r => !!(r['Connected On'] || r['Message Sent On'] || ['Connected', 'Message Sent', 'Replied'].includes(r.Status) || String(r['Their Reply'] || '').trim());
+const skippedToday = r => String(r.Notes || '').includes(engine.today() + ': one-click send skipped');
 function messageTasks(rows) {
   const out = [];
   for (const r of rows) {
-    if (!slug(r['LinkedIn URL'])) continue;
-    if (r.Status === 'Connected' && String(r['First Message'] || '').trim()) out.push({ r, text: r['First Message'], kind: 'first message' });
+    if (!slug(r['LinkedIn URL']) || !isConnected(r) || skippedToday(r)) continue;
+    if ((r.Status === 'Connected' || (keepStatus(r) && r['Connected On'] && !r['Message Sent On'] && !String(r['Queued Message'] || '').trim())) && String(r['First Message'] || '').trim()) out.push({ r, text: r['First Message'], kind: 'first message' });
     else if (String(r['Queued Message'] || '').trim()) out.push({ r, text: r['Queued Message'], kind: 'follow-up' });
     else if (r.Status === 'Replied' && String(r['Their Reply'] || '').trim() && String(r['Suggested Reply'] || '').trim()) out.push({ r, text: r['Suggested Reply'], kind: 'reply' });
   }
@@ -384,7 +394,7 @@ async function connectBatch(n) {
   // room left on every signed-in account; when one is full (or LinkedIn shows its limit) the next takes over
   const left = {}; for (const a of signed) left[a.id] = room(a, rows, s);
   const roomAll = Object.values(left).reduce((x, y) => x + y, 0);
-  const queue = rows.filter(r => r.Status === 'To Connect' && slug(r['LinkedIn URL']) && !/auto-connect skipped \(v2\)/i.test(String(r.Notes || ''))).length;
+  const queue = rows.filter(wantsConnect).length;
   if (roomAll <= 0) {
     if (signed.every(isPaused)) return 'LinkedIn showed a limit earlier, so connecting is paused until ' + new Date(Math.min(...signed.map(a => ast(a.id).pausedUntil))).toLocaleString() + '.';
     return `The limit is reached on ${signed.length > 1 ? `all ${signed.length} LinkedIn accounts` : 'your LinkedIn'} (${HARD_DAY} a day, ${HARD_WEEK} a week each). The rest go out ${c.week >= HARD_WEEK * signed.length ? 'next week' : 'tomorrow'} by themselves. Add a team member's LinkedIn or raise the limits in Settings → LinkedIn auto-connect.`;
@@ -452,6 +462,23 @@ async function tick(force) {
   } finally { busy = false; }
 }
 
+// ---------------------------------------------------------------- "Send on LinkedIn": open a LinkedIn page in the app's own signed-in LinkedIn
+// (the same account that sends the automatic requests), instead of a browser that may be signed in to another account or not at all
+const pageWins = {};
+function openPage(u, id = 'main') {
+  const a = accOf(id) || accounts()[0];
+  if (!signedMap[a.id]) return false; // not signed in: the browser opens it instead
+  ses(a);
+  let w = pageWins[a.id];
+  if (!w || w.isDestroyed()) {
+    w = pageWins[a.id] = new BrowserWindow({ width: 1200, height: 860, title: `LinkedIn - ${a.name}`, autoHideMenuBar: true, webPreferences: { partition: a.part, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    w.webContents.setWindowOpenHandler(({ url: x }) => { if (/^https:\/\/([\w-]+\.)?linkedin\.com\//i.test(x)) w.loadURL(x); else if (/^https?:/.test(x)) require('electron').shell.openExternal(x); return { action: 'deny' }; });
+    w.on('page-title-updated', e => e.preventDefault());
+  }
+  w.loadURL(u); w.show(); w.focus();
+  return true;
+}
+
 // ---------------------------------------------------------------- sign in (you type your own password in LinkedIn's page)
 // Each account signs in in its own window; the team member types their own password in LinkedIn's page.
 function signIn(parent, id = 'main') {
@@ -503,7 +530,7 @@ async function status() {
   const signed = list.filter(x => x.signedIn), active = signed.filter(x => !x.pausedUntil);
   return {
     available: true, on: s.on, signedIn: signed.length > 0, busy, perDay: s.perDay, hours: `${s.from}-${s.to}`, note: s.note,
-    today: c.today, week: c.week, weekMax: HARD_WEEK, queue: rows.filter(r => r.Status === 'To Connect' && slug(r['LinkedIn URL'])).length,
+    today: c.today, week: c.week, weekMax: HARD_WEEK, queue: rows.filter(wantsConnect).length,
     perDayAll: s.perDay * Math.max(1, signed.length), weekMaxAll: HARD_WEEK * Math.max(1, signed.length),
     waiting: rows.filter(r => r.Status === 'Request Sent').length,
     pausedUntil: signed.length && !active.length ? signed.map(x => x.pausedUntil).sort()[0] : '',
@@ -519,6 +546,6 @@ function start(opts = {}) {
   uiParent = () => (opts.parent && opts.parent()) || null;
   for (const a of accounts()) checkSignedIn(a); // also sets each account's normal-Chrome user agent
   if (!timer) { timer = setInterval(() => tick(false), 60e3); setTimeout(() => tick(false), 20e3); }
-  global.liBot = { status, sendAll, connectBatch, runNow: () => tick(true), signIn: id => signIn(uiParent(), id || 'main'), signOut, addAccount, removeAccount, renameMain };
+  global.liBot = { status, sendAll, connectBatch, openPage, runNow: () => tick(true), signIn: id => signIn(uiParent(), id || 'main'), signOut, addAccount, removeAccount, renameMain };
 }
-module.exports = { start, _t: { LIB, STATE_JS, BOX, tick, sendAll, sendMessage, readReplies, messageTasks, msgJob: () => msgJob, sendRequest, checkAccepted, slug, settings, counts, st, accounts, connectBatch, connJob: () => connJob, status, addAccount, removeAccount, signedMap, ast } };
+module.exports = { start, _t: { wantsConnect, LIB, STATE_JS, BOX, tick, sendAll, sendMessage, readReplies, messageTasks, msgJob: () => msgJob, sendRequest, checkAccepted, slug, settings, counts, st, accounts, connectBatch, connJob: () => connJob, status, addAccount, removeAccount, signedMap, ast } };

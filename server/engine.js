@@ -14,12 +14,74 @@ const istMinutes = () => { const d = new Date(Date.now() + 5.5 * 3600e3); return
 const toISO = v => { const s = String(v || '').trim(); let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`; m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : ''; };
 const days = (a, b) => { const x = new Date(toISO(a)), y = new Date(toISO(b)); return (isNaN(x) || isNaN(y)) ? 0 : Math.floor((y - x) / 86400000); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---- the lead's own working hours: emails land when they are at their desk (more opens, more replies)
+const TZ = [
+  [/india|^in$|bharat/, 'Asia/Kolkata'], [/united states|^usa?$|america/, 'America/Chicago'], [/united kingdom|^uk$|england|scotland|wales|britain|northern ireland/, 'Europe/London'],
+  [/ireland/, 'Europe/Dublin'], [/canada/, 'America/Toronto'], [/australia/, 'Australia/Sydney'], [/new zealand/, 'Pacific/Auckland'], [/united arab emirates|^uae$|dubai|abu dhabi|sharjah/, 'Asia/Dubai'],
+  [/saudi|ksa/, 'Asia/Riyadh'], [/qatar/, 'Asia/Qatar'], [/kuwait/, 'Asia/Kuwait'], [/oman/, 'Asia/Muscat'], [/bahrain/, 'Asia/Bahrain'], [/singapore/, 'Asia/Singapore'], [/malaysia/, 'Asia/Kuala_Lumpur'],
+  [/sri lanka/, 'Asia/Colombo'], [/nepal/, 'Asia/Kathmandu'], [/bangladesh/, 'Asia/Dhaka'], [/pakistan/, 'Asia/Karachi'], [/philippines/, 'Asia/Manila'], [/indonesia/, 'Asia/Jakarta'], [/thailand/, 'Asia/Bangkok'],
+  [/vietnam/, 'Asia/Ho_Chi_Minh'], [/hong kong/, 'Asia/Hong_Kong'], [/japan/, 'Asia/Tokyo'], [/china/, 'Asia/Shanghai'], [/korea/, 'Asia/Seoul'], [/south africa/, 'Africa/Johannesburg'], [/nigeria/, 'Africa/Lagos'],
+  [/kenya/, 'Africa/Nairobi'], [/egypt/, 'Africa/Cairo'], [/germany|deutschland/, 'Europe/Berlin'], [/france/, 'Europe/Paris'], [/spain/, 'Europe/Madrid'], [/italy/, 'Europe/Rome'], [/netherlands|holland/, 'Europe/Amsterdam'],
+  [/belgium/, 'Europe/Brussels'], [/switzerland/, 'Europe/Zurich'], [/austria/, 'Europe/Vienna'], [/sweden/, 'Europe/Stockholm'], [/norway/, 'Europe/Oslo'], [/denmark/, 'Europe/Copenhagen'], [/finland/, 'Europe/Helsinki'],
+  [/poland/, 'Europe/Warsaw'], [/portugal/, 'Europe/Lisbon'], [/greece/, 'Europe/Athens'], [/turkey|türkiye/, 'Europe/Istanbul'], [/brazil/, 'America/Sao_Paulo'], [/mexico/, 'America/Mexico_City'], [/argentina/, 'America/Argentina/Buenos_Aires'],
+];
+// big countries: the city says which side (a US lead in California is 2 hours behind Chicago)
+const CITY_TZ = [
+  [/los angeles|san francisco|san diego|san jose|seattle|portland|las vegas|sacramento|california|washington state|oregon|nevada/, 'America/Los_Angeles'], [/denver|phoenix|salt lake|colorado|arizona|utah/, 'America/Denver'],
+  [/new york|boston|miami|atlanta|philadelphia|washington|orlando|tampa|charlotte|detroit|baltimore|pittsburgh|new jersey|florida|georgia|massachusetts|ohio|michigan/, 'America/New_York'],
+  [/vancouver|british columbia/, 'America/Vancouver'], [/calgary|edmonton|alberta/, 'America/Edmonton'], [/perth/, 'Australia/Perth'], [/brisbane|queensland/, 'Australia/Brisbane'], [/adelaide/, 'Australia/Adelaide'],
+];
+function leadZone(lead) {
+  const c = String(lead.Country || '').toLowerCase().trim(), city = String(lead.City || '').toLowerCase();
+  if (!c && !city) return '';
+  if (/united states|^usa?$|america|canada|australia/.test(c) || !c) { const z = CITY_TZ.find(([re]) => re.test(city)); if (z) return z[1]; }
+  const z = TZ.find(([re]) => re.test(c)); return z ? z[1] : '';
+}
+// { hour, day (0 Sunday), zone } at the lead's place; India time when the place is unknown
+function leadClock(lead, now = new Date()) {
+  const zone = leadZone(lead) || 'Asia/Kolkata';
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', hourCycle: 'h23', weekday: 'short' }).formatToParts(now).map(x => [x.type, x.value]));
+  return { hour: Number(p.hour) % 24, day: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday), zone };
+}
+// true when it is a working day and inside LEAD_HOURS where the lead is (India works Saturdays; most other countries do not)
+function leadAtWork(s, lead, now) {
+  const [a, b] = String(s.LEAD_HOURS || '9-18').split('-').map(Number);
+  const k = leadClock(lead, now);
+  if (k.day === 0 || (k.day === 6 && !/Kolkata|Dubai|Riyadh|Qatar|Kuwait|Muscat|Bahrain|Karachi|Dhaka|Colombo|Kathmandu/.test(k.zone))) return false;
+  return isNaN(a) || isNaN(b) ? true : k.hour >= a && k.hour < b;
+}
+const localTime = s => String(s.SEND_LOCAL_TIME || 'yes').toLowerCase() !== 'no';
+
+// ---- subject-line testing: three styles take turns; once each has enough sends, the one with most real replies is used most
+const SUBJECT_STYLES = {
+  question: 'Subject: a short, curious question about their business (3-6 words, mostly lowercase, ends with "?"), no clickbait.',
+  result: 'Subject: 2-5 words naming one concrete result they could get (e.g. "more bookings from google"), mostly lowercase, no clickbait.',
+  name: 'Subject: 2-5 words that include their business name, mostly lowercase, personal, like a note from a person.',
+};
+const styleOf = r => { const m = String(r['Template Used'] || '').match(/· (\w+) subject$/); return m && SUBJECT_STYLES[m[1]] ? m[1] : ''; };
+const realReply = r => !!r['Last Reply On'] && !['bounce', 'out_of_office', 'automatic'].includes(String(r['Reply Category'] || '').toLowerCase()) && r.Status !== 'Bounced';
+function subjectStats(rows) {
+  const since = new Date(Date.now() - 90 * 86400e3).toISOString().slice(0, 10), out = {};
+  for (const k of Object.keys(SUBJECT_STYLES)) out[k] = { sent: 0, replied: 0 };
+  for (const r of rows) { const k = styleOf(r); if (!k || String(r['Pitched On'] || '') < since) continue; out[k].sent++; if (realReply(r)) out[k].replied++; }
+  return out;
+}
+const MIN_TEST = 40; // sends per style before the app trusts the numbers
+function pickSubjectStyle(rows) {
+  const st = subjectStats(rows), keys = Object.keys(st);
+  const young = keys.filter(k => st[k].sent < MIN_TEST);
+  if (young.length) return young.sort((a, b) => st[a].sent - st[b].sent)[0]; // still testing: the least-tried style goes next
+  const rate = k => (st[k].replied + 1) / (st[k].sent + 2);
+  const best = keys.sort((a, b) => rate(b) - rate(a))[0];
+  return Math.random() < 0.8 ? best : pick(keys); // 80% the winner, 20% keeps testing (what works can change)
+}
 const newId = p => p + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase();
 const list = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const yes = v => ['yes', 'on', 'true', '1'].includes(String(v || '').toLowerCase());
 const validEmail = e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(e || '').trim());
-const signature = s => ['Warm regards,', s.SENDER_NAME, [s.SENDER_TITLE, s.COMPANY].filter(Boolean).join(' | '), s.SENDER_LINKEDIN ? 'LinkedIn: ' + s.SENDER_LINKEDIN : '', [s.WEBSITE, s.COMPANY_ADDRESS].filter(Boolean).join(' | ')].filter(Boolean).join('\n');
+const signature = s => ['Warm regards,', s.SENDER_NAME, [s.SENDER_TITLE, s.COMPANY].filter(Boolean).join(' | '), s.SENDER_LINKEDIN ? 'LinkedIn: ' + s.SENDER_LINKEDIN : '', [s.WEBSITE, s.BUSINESS_PHONE, s.COMPANY_ADDRESS].filter(Boolean).join(' | ')].filter(Boolean).join('\n');
 // Settings as seen by one inbox: each inbox can have its own sender (name, title, LinkedIn) for the email text, signature and From name
 // the settings for one lead from one inbox: the lead's business profile + that inbox's sender
 const forLead = (s, lead, user) => as(ai.withProfile(s, lead), user);
@@ -68,7 +130,10 @@ function pauseInbox(user, hours, reason) {
   h.pausedUntil = Date.now() + hours * 3600e3; h.lastPauseEnd = h.pausedUntil; h.reason = reason; h.fails = 0; persist();
   alarm('inbox', `Inbox paused: ${user}`, `${reason}. Paused for ${hours} hours; the other inboxes send its emails meanwhile.`);
 }
-const inboxPaused = user => ((state.inboxHealth[user] || {}).pausedUntil || 0) > Date.now();
+const inboxOff = user => mail.accounts().some(a => a.user === user && a.off);
+const inboxPaused = user => inboxOff(user) || ((state.inboxHealth[user] || {}).pausedUntil || 0) > Date.now();
+// the agent's own emails (team alerts, daily report) go from an inbox that works, not the main one if it is paused or off
+const workingInbox = () => (mail.accounts().find(a => !inboxPaused(a.user)) || mail.accounts()[0] || {}).user;
 function sendProblem(user, err) {
   const m = String(err && err.message || err);
   if (/535|invalid login|username and password not accepted|authentication|application-specific password/i.test(m)) return pauseInbox(user, 6, 'Gmail did not accept the login (App Password changed or removed)'), true;
@@ -80,7 +145,7 @@ function sendProblem(user, err) {
   return false;
 }
 function inboxHealth(s) {
-  return mail.accounts().map(a => { const h = state.inboxHealth[a.user] || {}; return { user: a.user, main: a.main, paused: inboxPaused(a.user), pausedUntil: inboxPaused(a.user) ? new Date(h.pausedUntil).toISOString() : '', reason: inboxPaused(a.user) ? h.reason : '', limit: inboxLimit(s, a).limit }; });
+  return mail.accounts().map(a => { const h = state.inboxHealth[a.user] || {}, p = !a.off && inboxPaused(a.user); return { user: a.user, main: a.main, off: !!a.off, paused: !!a.off || p, pausedUntil: p ? new Date(h.pausedUntil).toISOString() : '', reason: a.off ? 'Turned off' : p ? h.reason : '', limit: inboxLimit(s, a).limit }; });
 }
 ai.setProblemHandler((title, text) => { if (!state.alarms.some(x => x.title === title && Date.now() - new Date(x.at).getTime() < 6 * 3600e3)) alarm('ai', title, text); });
 function resumeInbox(user) { if (state.inboxHealth[user]) { state.inboxHealth[user].pausedUntil = 0; state.inboxHealth[user].fails = 0; persist(); } }
@@ -99,6 +164,31 @@ function heuristicFit(L) {
   if (Number(L.reviews) >= 20) s += 0.5; if (Number(L.rating) && Number(L.rating) < 4) s += 0.5;
   return Math.min(10, Math.round(s));
 }
+// Need check: what this business is missing online, from facts we can see (no AI, so every lead gets it).
+// Used when the company sells digital services (website, SEO, marketing, software...). Returns a 1-10 need score,
+// the reasons (shown on the lead and used in the pitch) and the services that fix them.
+const sellsDigital = s => /website|web |seo|marketing|software|app development|digital|branding|social media|e-?commerce/i.test(String(s.SERVICES || '') + ' ' + String(s.COMPANY_DESCRIPTION || ''));
+const BOOKING_KINDS = /clinic|dental|dentist|salon|spa|beauty|gym|fitness|yoga|physio|restaurant|cafe|hotel|resort|veterin|tutor|coaching|training|consult|law|lawyer|repair|photograph|wedding|event|therap|doctor|hospital/i;
+function needAudit(L, socials = {}) {
+  const c = L.checks || {}, reasons = [], fixes = new Set(), reviews = Number(L.reviews || 0), rating = Number(L.rating || 0);
+  let score = 2;
+  if (c.websiteLoaded === false) return { score: 8, reasons: ['website does not load or is very thin'], need: 'A working, modern website (Website & App Development)' };
+  const add = (cond, pts, why, fix) => { if (cond) { score += pts; reasons.push(why); if (fix) fixes.add(fix); } };
+  add(!c.hasMobileViewportTag, 1.6, 'not mobile-friendly', 'Website & App Development');
+  add(c.footerLooksOutdated, 1.4, `website looks outdated (last updated ${c.footerYear})`, 'Website & App Development');
+  add(!c.usesHttps, 1.2, 'site is not secure (no HTTPS)', 'Website & App Development');
+  add(!c.hasMetaDescription || !c.hasPageTitle, 1, 'weak Google search listing (no page description)', 'SEO & AI Search Visibility');
+  add(!c.hasStructuredData, 0.5, 'not set up for Google / AI search (no business data)', 'SEO & AI Search Visibility');
+  add(BOOKING_KINDS.test(String(L.category || '')) && !c.hasOnlineBooking, 1, 'no online booking or enquiry form', 'Workflow & booking automation');
+  add(!c.hasGoogleAnalytics && !c.hasMetaPixel, 0.6, 'no visitor tracking or ads pixel', 'Digital Marketing');
+  add(!(socials.instagram || socials.facebook || socials.x || socials.tiktok), 0.8, 'no social media links on the site', 'Digital Marketing');
+  add(reviews > 0 && reviews < 20, 1, `few Google reviews (${reviews}), likely a new or small business`, 'Digital Marketing');
+  add(rating && rating < 4, 0.5, `Google rating ${rating}`, 'Digital Marketing');
+  // a polished, well-reviewed site: they probably do not need us
+  if (c.hasMobileViewportTag && c.usesHttps && c.hasMetaDescription && (c.hasGoogleAnalytics || c.hasMetaPixel) && c.hasStructuredData && reviews >= 100) score -= 1.5;
+  score = Math.max(1, Math.min(10, Math.round(score)));
+  return { score, reasons, need: fixes.size ? [...fixes].join(', ') + ': ' + reasons.slice(0, 3).join('; ') : 'Looks well set up online; low need' };
+}
 function heuristicHave(L) {
   const c = L.checks || {}, have = [c.builtWith && c.builtWith !== 'Other/Custom' ? `${c.builtWith} website` : 'website'];
   have.push(c.hasMobileViewportTag ? 'mobile-friendly' : 'not mobile-friendly');
@@ -111,6 +201,7 @@ function heuristicHave(L) {
 async function foundToday() { const d = today(); return (await store.read('Raw Leads')).filter(r => String(r['Date Found']) === d && !/^Import/i.test(String(r.Source || ''))).length; }
 // The finder runs every 30 minutes until LEADS_PER_DAY is reached (each run searches a new industry + city)
 async function findToTarget(s, opts = {}) {
+  if (!String(s.LEAD_SOURCES || 'maps').toLowerCase().includes('maps') && !opts.profile) return 'Map / directory search is switched off (Settings → Lead finding → Lead sources)';
   const target = Number(s.LEADS_PER_DAY ?? 200);
   if (!(target > 0)) return findLeads(s, opts);
   const have = await foundToday();
@@ -124,7 +215,7 @@ async function discoverEmail(s, website, domain, fromApify = []) {
   const site = await web.findEmails(website);
   const pool = [...new Set([...fromApify.filter(e => web.emailsFrom(e).length), ...site.emails])];
   if (pool.length) return { email: web.bestEmail(pool, domain), all: pool, how: fromApify.length ? 'found in the business listing' : 'website', html: site.html, contactHtml: site.contactHtml };
-  if (yes(s.GUESS_EMAILS ?? 'yes')) { const g = await web.guessEmail(domain); if (g) return { email: g, how: 'guessed (info@ of their domain, which accepts email)', html: site.html, contactHtml: site.contactHtml }; }
+  if (yes(s.GUESS_EMAILS ?? 'no')) { const g = await web.guessEmail(domain); if (g) return { email: g, how: 'guessed (info@ of their domain, which accepts email)', html: site.html, contactHtml: site.contactHtml }; }
   return { email: '', how: '', html: site.html, contactHtml: site.contactHtml };
 }
 
@@ -142,7 +233,8 @@ async function findLeads(s, opts = {}) {
   if (prof) { s = ai.overlay(s, prof); log('find', `For "${prof.Name}"`); }
   const industries = list(s.INDUSTRIES), cities = list(s.CITIES);
   if (!industries.length || !cities.length) throw new Error('Add industries and cities in Settings.');
-  const industry = opts.industry || pick(industries), city = opts.city || pick(cities);
+  // the advisor steers the search toward the industries and cities that reply (state.focus); new ones still get tried
+  const industry = opts.industry || weightedPick(industries, (state.focus || {}).industries), city = opts.city || weightedPick(cities, (state.focus || {}).cities);
   const max = Number(opts.max || s.LEADS_PER_SEARCH || 10);
   log('find', `Searching ${web.useApify() ? 'Google Maps (Apify)' : 'free map + web search'}: "${industry}" in ${city}`);
   const places = await web.mapsSearch(industry, city, max, yes(s.APIFY_CONTACTS ?? 'yes'));
@@ -150,7 +242,7 @@ async function findLeads(s, opts = {}) {
   const seen = new Set();
   for (const r of existing) { const d = web.domainOf(r.Website); if (d) seen.add(d); if (r['Business Name']) seen.add('n:' + String(r['Business Name']).toLowerCase().trim()); }
   const skip = ['facebook.com', 'instagram.com', 'linkedin.com', 'wa.me', 'whatsapp.com', 'google.com', 'youtube.com', 'twitter.com', 'x.com', 'linktr.ee', 'business.site', 'tiktok.com'];
-  const rows = [];
+  const rows = [], skipped = { kind: 0, big: 0, fit: 0 };
   for (const p of places) {
     if (rows.length >= max) break;
     if (!p || !p.title || !p.website) continue;
@@ -159,6 +251,11 @@ async function findLeads(s, opts = {}) {
     const nk = 'n:' + String(p.title).toLowerCase().trim();
     if (seen.has(d) || seen.has(nk)) continue;
     seen.add(d); seen.add(nk);
+    // not the kind of business we want: a skipped category (e.g. competitors) or too big / established (many reviews)
+    const kind = [p.categoryName, ...(p.categories || []), p.title].filter(Boolean).join(' | ').toLowerCase();
+    const badKind = list(s.SKIP_CATEGORIES).find(k => kind.includes(k.toLowerCase()));
+    if (badKind) { skipped.kind++; continue; }
+    if (Number(s.MAX_REVIEWS) > 0 && Number(p.reviewsCount || 0) > Number(s.MAX_REVIEWS)) { skipped.big++; continue; }
     const website = String(p.website).startsWith('http') ? p.website : 'https://' + p.website;
     // emails Apify found on the site (contact enrichment) + our own search of the site + info@ fallback
     const found = await discoverEmail(s, website, d, apifyEmails(p));
@@ -171,22 +268,25 @@ async function findLeads(s, opts = {}) {
     a = a || {};
     if (a.is_real_business === false) continue;
     const email = web.bestEmail(emails, d);
-    const fit = Number(a.fit_score || 0);
+    const socials0 = web.socialLinks(html + ' ' + contact), audit = sellsDigital(s) ? needAudit(L, socials0) : null;
+    // the score blends the AI's view with the facts we checked (the AI alone tends to rate everyone high)
+    const fit = audit ? (Number(a.fit_score) ? Math.round(Number(a.fit_score) * 0.5 + audit.score * 0.5) : audit.score) : Number(a.fit_score || 0);
+    if (Number(s.MIN_FIT_TO_ADD) > 0 && fit > 0 && fit < Number(s.MIN_FIT_TO_ADD)) { skipped.fit++; continue; } // the AI says they are not a good match
     rows.push({
       'Lead ID': newId('L'), 'Date Found': today(), Source: p.source || 'Google Maps', 'Business Name': p.title, Industry: L.category, City: L.city, Country: L.country,
       Website: website, Email: email, Phone: p.phone || p.phoneUnformatted || '', 'Contact Name': a.contact_name || '', LinkedIn: web.linkedinIn(html + contact) || (p.linkedIns || [])[0] || '',
-      'Google Rating': L.rating, Reviews: L.reviews, 'Website Issues': a.website_issues || '', 'Best Service': a.best_service || '', 'Pitch Angle': a.pitch_angle || '',
+      'Google Rating': L.rating, Reviews: L.reviews, 'Website Issues': a.website_issues || (audit ? audit.reasons.join(' ; ') : ''), 'Best Service': a.best_service || '', 'Pitch Angle': a.pitch_angle || '',
       // every lead with an email is emailed; the fit score only decides the order (best first)
       'Fit Score': fit || heuristicFit(L) || '', Status: email ? 'New' : 'No Email',
-      'What They Have': clean(a.what_they_have || '').slice(0, 500) || heuristicHave(L), 'What They Need': clean(a.what_they_need || '').slice(0, 500),
+      'What They Have': clean(a.what_they_have || '').slice(0, 500) || heuristicHave(L), 'What They Need': clean(a.what_they_need || (audit ? audit.need : '')).slice(0, 500),
       Profile: prof ? prof['Profile ID'] : '', ...(sl => ({ Instagram: sl.instagram, Facebook: sl.facebook, 'X / Twitter': sl.x, TikTok: sl.tiktok }))(web.socialLinks(html + ' ' + contact)),
       Quality: email && (fit || heuristicFit(L)) >= Number(s.QUALITY_FIT_SCORE || 7) ? 'yes' : '',
-      Notes: [a.language ? 'Site language: ' + a.language : '', found.how && found.how !== 'website' ? `Email ${found.how}` : ''].filter(Boolean).join(' | '),
+      Notes: [`Found by: "${industry}" in ${city}`, a.language ? 'Site language: ' + a.language : '', found.how && found.how !== 'website' ? `Email ${found.how}` : ''].filter(Boolean).join(' | '),
     });
   }
   await store.append('Raw Leads', rows);
   meter.add('leads', 'found', rows.length); meter.add('leads', 'quality', rows.filter(r => r.Quality === 'yes').length);
-  const msg = `Added ${rows.length} new leads (${rows.filter(r => r.Status === 'New').length} ready to email, ${rows.filter(r => r.Status === 'No Email').length} without any email) from "${industry}" in ${city}`;
+  const msg = `Added ${rows.length} new leads (${rows.filter(r => r.Status === 'New').length} ready to email, ${rows.filter(r => r.Status === 'No Email').length} without any email) from "${industry}" in ${city}` + (skipped.kind + skipped.big + skipped.fit ? ` (skipped: ${[skipped.kind ? skipped.kind + ' not our kind of business' : '', skipped.big ? skipped.big + ' too big / established' : '', skipped.fit ? skipped.fit + ' low AI fit' : ''].filter(Boolean).join(', ')})` : '');
   log('find', msg); return msg;
 }
 
@@ -207,15 +307,16 @@ function fromTemplate(tpl, vars, stage) {
 }
 const unfilled = (tpl, vars) => /\{\{\s*\w+\s*\}\}/.test(fill(String(tpl.Subject || '') + String(tpl.Body || ''), vars));
 
-async function writeEmail(s, lead, stage) {
+async function writeEmail(s, lead, stage, style) {
   const stageName = ['First email', 'Follow-up 1', 'Follow-up 2'][stage];
   const tpls = await templates(stageName);
   const tpl = tpls.length ? pick(tpls) : null;
   const vars = leadVars(lead, s);
   if (tpl && !yes(tpl['AI Personalise'])) return fromTemplate(tpl, vars, stage);
   try {
-    const a = await gemini(P.email(s, lead, stage, tpl ? { ...tpl, Body: fill(tpl.Body, vars), Subject: fill(tpl.Subject, vars) } : null), s.GEMINI_MODEL, { priority: 'send' });
-    if (a && a.body) return { subject: clean(a.subject), body: clean(a.body), tpl };
+    const st = stage === 0 && SUBJECT_STYLES[style] ? style : '';
+    const a = await gemini(P.email(s, lead, stage, tpl ? { ...tpl, Body: fill(tpl.Body, vars), Subject: fill(tpl.Subject, vars) } : null, st ? SUBJECT_STYLES[st] : ''), s.GEMINI_MODEL, { priority: 'send' });
+    if (a && a.body) return { subject: clean(a.subject), body: clean(a.body), tpl, style: st };
     if (!a) throw new ai.AIUnavailable('AI answered but not as expected', 'bad_answer');
   } catch (e) {
     if (!aiUnavailable(e) || String(s.AI_FALLBACK || 'template').toLowerCase() === 'wait') throw e;
@@ -235,6 +336,27 @@ function failedRecipient(text, own) {
     /(?:wasn'?t|was not|could ?n[o']t be|not) delivered to\s*<?([^\s<>]+@[^\s<>]+)/i, /(?:delivery to the following recipients? failed[^@]*?|recipient address rejected[^@]*?|to these recipients[^@]*?)<?([^\s<>:]+@[^\s<>:]+)/i];
   for (const p of pats) { const m = t.match(p); if (m && !own.has(norm(m[1]))) return norm(m[1]); }
   return '';
+}
+
+// ---- lead stages from the owner's qualification rules (company questionnaire):
+// Rejected (bounced, bad, do not contact, not interested, doubtful) / Raw (no working email) / Verified (working email + website)
+// / Qualified (passes every rule) / High-Priority (qualified + strong fit, or already interested)
+function qualRules(s) { try { return { email: true, website: true, ...JSON.parse(s.QUAL_RULES || '{}') }; } catch (e) { return { email: true, website: true }; } }
+const termsOf = v => String(v || '').toLowerCase().split(/[,;\n]+/).map(x => x.trim()).filter(x => x.length > 1);
+function leadStage(r, s, rules = qualRules(s)) {
+  if (['Bad Email', 'Bounced', 'Do Not Contact', 'Not Interested', 'Rejected'].includes(r.Status) || /not emailed - /.test(String(r.Notes || ''))) return 'Rejected';
+  if (!validEmail(r.Email)) return r.Phone && !rules.email ? 'Verified' : 'Raw';
+  if (!r.Website && rules.website) return 'Raw';
+  const fit = Number(r['Fit Score'] || 0), txt = (r.Industry + ' ' + r['Business Name']).toLowerCase(), place = (r.City + ' ' + r.Country).toLowerCase();
+  const fails = [];
+  if (rules.phone && !r.Phone) fails.push('phone');
+  if (rules.industry && !termsOf(s.INDUSTRIES).some(t => txt.includes(t) || t.includes(String(r.Industry || '').toLowerCase().trim() || '#'))) fails.push('industry');
+  if (rules.location && !termsOf(s.CITIES).some(t => place.includes(t))) fails.push('location');
+  if (rules.decisionMaker && !r['Contact Name']) fails.push('decision-maker');
+  if (rules.active && !(r['Google Rating'] || r.Reviews || r['Pitched On'])) fails.push('active');
+  if (Number(rules.minFit) > 0 && fit && fit < Number(rules.minFit)) fails.push('fit');
+  if (fails.length) return 'Verified';
+  return fit >= 8 || r.Quality === 'yes' || ['Interested', 'Replied'].includes(r.Status) ? 'High-Priority' : 'Qualified';
 }
 
 // "Do not contact" list (Settings / the Don't contact button): exact emails or whole domains
@@ -280,13 +402,17 @@ async function domainTakesMail(email) {
 async function sendEmails(s, opts = {}) {
   const [h1, h2] = String(s.SEND_HOURS || '8-20').split('-').map(Number);
   // opts.imports = the run started right after an import: only imported leads, straight away (no hours window, no pacing), daily limit still applies
-  if (!opts.force && !opts.imports && !isNaN(h1) && !isNaN(h2) && !(istHour() >= h1 && istHour() < h2)) return 'Outside sending hours, waiting';
+  // with SEND_LOCAL_TIME each lead gets its email in ITS working hours, so the India-time window no longer applies
+  const local = localTime(s) && !opts.force && !opts.imports;
+  if (!local && !opts.force && !opts.imports && !isNaN(h1) && !isNaN(h2) && !(istHour() >= h1 && istHour() < h2)) return 'Outside sending hours, waiting';
   const accs = mail.accounts();
   if (!accs.length) throw new Error('Gmail is not connected (Connections page).');
   const main = accs[0].user;
   const rows = await store.read('Raw Leads', true);
   const day = today(), even = String(s.SEND_PACING || 'even').toLowerCase() !== 'fast';
+  // pacing: share of the sending day gone by (local-time mode spreads over the whole day, since leads' hours are spread across time zones)
   const elapsed = isNaN(h1) || isNaN(h2) ? 1 : Math.min(1, Math.max(0, (istMinutes() - h1 * 60) / ((h2 - h1) * 60)));
+  state.lastSendAt = state.lastSendAt || {};
   const cap = {}, info = [], rem = {};
   let total = 0, limitAll = 0, doneAll = 0;
   const oneByOne = String(s.SEND_ORDER || 'spread').toLowerCase() === 'one-by-one';
@@ -296,7 +422,9 @@ async function sendEmails(s, opts = {}) {
     const done = rows.filter(r => sentFrom(r, main) === a.user && [r['Pitched On'], r['Follow-up 1 On'], r['Follow-up 2 On']].map(String).includes(day)).length;
     let allowed = started ? limit - done : 0;
     rem[a.user] = Math.max(0, allowed); doneAll += done;
-    if (!opts.force && !opts.imports && even) allowed = Math.min(allowed, Math.ceil(limit * elapsed) + 1 - done);
+    // local-time mode: leads' hours are spread over the clock, so pacing is a gap between this inbox's emails (the day's limit over ~10 hours)
+    if (local && even && Date.now() - (state.lastSendAt[a.user] || 0) < Math.min(60, 600 / Math.max(1, limit)) * 60e3) allowed = 0;
+    else if (!local && !opts.force && !opts.imports && even) allowed = Math.min(allowed, Math.ceil(limit * elapsed) + 1 - done);
     if (!opts.force && !opts.imports) allowed = Math.min(allowed, 1);
     cap[a.user] = Math.max(0, allowed); limitAll += started ? limit : 0;
     info.push(`${a.user.split('@')[0]} ${done}/${started ? limit : 0}`);
@@ -307,7 +435,7 @@ async function sendEmails(s, opts = {}) {
   if (oneByOne) {
     for (const u of Object.keys(cap)) cap[u] = rem[u];
     leftRun = Object.values(rem).reduce((x, y) => x + y, 0);
-    if (!opts.force && !opts.imports) { if (even) leftRun = Math.min(leftRun, Math.ceil(limitAll * elapsed) + 1 - doneAll); leftRun = Math.min(leftRun, 6); }
+    if (!opts.force && !opts.imports) { if (even && !local) leftRun = Math.min(leftRun, Math.ceil(limitAll * elapsed) + 1 - doneAll); if (local && even) leftRun = Date.now() - Math.max(0, ...Object.values(state.lastSendAt)) < Math.min(60, 600 / Math.max(1, limitAll)) * 60e3 ? 0 : Math.min(leftRun, 1); leftRun = Math.min(leftRun, 6); }
     if (opts.max) leftRun = Math.min(leftRun, opts.max);
     leftRun = Math.max(0, leftRun); total = leftRun;
   } else {
@@ -322,26 +450,34 @@ async function sendEmails(s, opts = {}) {
   for (const r of opts.imports || only ? [] : rows) {
     if (!validEmail(r.Email) || !r['Message ID'] || !r['Pitched On']) continue;
     if (['Pitched', 'Follow-up 1'].includes(r.Status) && blockedBy(s, r.Email)) { dncFix.push({ key: r['Lead ID'], set: { Status: 'Do Not Contact' } }); continue; }
+    if (local && !leadAtWork(s, r)) continue; // follow-up waits for their working hours
     const age = days(r['Pitched On'], day);
-    if (r.Status === 'Pitched' && age >= f1) due.push({ lead: r, stage: 1 });
+    const maxFu = Number(s.MAX_FOLLOWUPS ?? 2);
+    if (r.Status === 'Pitched' && age >= f1 && maxFu >= 1) due.push({ lead: r, stage: 1 });
     // follow-up 2: f2 days after the first email AND a few days after follow-up 1 (never two follow-ups in a row when one went out late)
-    else if (r.Status === 'Follow-up 1' && age >= f2 && days(r['Follow-up 1 On'] || r['Pitched On'], day) >= Math.max(2, f2 - f1)) due.push({ lead: r, stage: 2 });
+    else if (r.Status === 'Follow-up 1' && maxFu >= 2 && age >= f2 && days(r['Follow-up 1 On'] || r['Pitched On'], day) >= Math.max(2, f2 - f1)) due.push({ lead: r, stage: 2 });
   }
   // leads that "failed" only because the AI was out of requests or offline (older versions) are tried again
   const retry = r => r.Status === 'Send Failed' && !r['Pitched On'] && /Gemini|ChatGPT|fetch failed|AI /i.test(String(r.Notes || '').split(' | ').pop());
   const waiting = r => r.Status === 'New' || r.Status === 'Low Fit' || retry(r); // low-fit leads are emailed too, just after the best ones
   const contacted = new Set(rows.filter(r => r.Status && !waiting(r)).map(r => String(r.Email || '').toLowerCase().trim()));
-  const fresh = [], doubtFix = [];
+  const fresh = [], doubtFix = []; let offHours = 0;
+  const pmode = String(s.PITCH_MODE || 'auto').toLowerCase(), onlyQ = yes(s.PITCH_ONLY_QUALIFIED || 'no'), rulesQ = qualRules(s);
+  // pitches the owner approved on the Pitch approvals page: sent first, exactly as approved
+  for (const r of rows.filter(r => r.Status === 'Approved' && validEmail(r.Email) && String(r['Pitch Draft'] || '').trim() && (!only || only.has(r['Lead ID'])) && (!local || leadAtWork(s, r)))) { contacted.add(String(r.Email).toLowerCase().trim()); fresh.push({ lead: r, stage: 0, pre: { subject: r['Pitch Subject'], body: r['Pitch Draft'] } }); }
   // your imported leads always go first, then the best-fitting ones
   const imported = r => /^Import/i.test(String(r.Source || ''));
   for (const r of rows.filter(r => waiting(r) && validEmail(r.Email) && (!opts.imports || imported(r)) && (!only || only.has(r['Lead ID']))).sort((a, b) => (imported(b) - imported(a)) || Number(b['Fit Score'] || 0) - Number(a['Fit Score'] || 0))) {
     const e = String(r.Email).toLowerCase().trim(); if (contacted.has(e)) continue; contacted.add(e);
+    if (onlyQ && !['Qualified', 'High-Priority'].includes(leadStage(r, s, rulesQ))) continue; // waits: not qualified by your rules
     if (blockedBy(s, e)) { dncFix.push({ key: r['Lead ID'], set: { Status: 'Do Not Contact', Notes: [r.Notes, `${day}: on the Do not contact list`].filter(Boolean).join(' | ').slice(-1500) } }); continue; }
     const why = doubtfulEmail(e, r, s); if (why) { doubtFix.push({ key: r['Lead ID'], set: { Status: 'No Email', Notes: [r.Notes, `${day}: not emailed - ${why}`].filter(Boolean).join(' | ').slice(-1500) } }); continue; } // never takes a sending slot
+    if (local && !leadAtWork(s, r)) { offHours++; continue; } // emailed later, when it is a working hour where they are
     fresh.push({ lead: r, stage: 0 });
   }
   if (dncFix.length) { await store.update('Raw Leads', 'Lead ID', dncFix).catch(() => {}); log('send', `${dncFix.length} lead(s) skipped: on the Do not contact list`); }
   if (doubtFix.length) { await store.update('Raw Leads', 'Lead ID', doubtFix).catch(() => {}); log('send', `${doubtFix.length} lead(s) not emailed (guessed, doubtful or our own address) - moved to Call / WhatsApp`, 'warn'); }
+  if (local && !fresh.length && !due.length && offHours) return `Waiting: ${offHours} lead(s) are outside their working hours right now (sent today: ${info.join(', ')})`;
   // follow-ups go out from the inbox that sent the first email (same thread); new pitches from the inbox with most room left
   const jobs = [];
   if (oneByOne) {
@@ -354,6 +490,7 @@ async function sendEmails(s, opts = {}) {
   let sent = 0;
   if (jobs.length) log('send', `Emailing ${jobs.length} lead(s) now (${due.length} follow-ups due, ${fresh.length} new waiting; sent today: ${info.join(', ')})`);
   for (const [i, { lead, stage, from }] of jobs.entries()) {
+    if (jobs[i].skip || inboxPaused(from)) continue; // no room left today, or its inbox broke earlier in this run
     if (!yes((await store.settings()).AGENT_ON)) { log('send', 'Agent switched off, stopping'); break; }
     const to = String(lead.Email).trim();
     // check the address can receive email before using a send (bounces hurt the inbox's reputation)
@@ -371,24 +508,34 @@ async function sendEmails(s, opts = {}) {
     log('send', `${i + 1}/${jobs.length}: writing ${['first email', 'follow-up 1', 'follow-up 2'][stage]} for ${lead['Business Name']}`);
     let e;
     const sx = forLead(s, lead, from);
-    try { e = await writeEmail(sx, lead, stage); } catch (err) {
+    try { e = jobs[i].pre ? { subject: jobs[i].pre.subject, body: jobs[i].pre.body, tpl: { Name: 'Approved' } } : await writeEmail(sx, lead, stage, stage === 0 && yes(s.TEST_SUBJECTS || 'yes') ? pickSubjectStyle(rows) : ''); } catch (err) {
       if (aiUnavailable(err)) { log('send', `Waiting for the AI before emailing more leads: ${err.message}`, 'warn'); break; } // lead stays as it is and is tried next run
       log('send', `Could not write an email for ${lead['Business Name']}: ${err.message}, will retry later`, 'warn'); continue;
     }
     if (!e) { log('send', `AI could not write an email for ${lead['Business Name']}, will retry later`, 'warn'); continue; }
     if (e.noAI) log('send', `AI not available, using the "${e.tpl.Name || 'template'}" email for ${lead['Business Name']}`, 'warn');
     try {
+      if (stage === 0 && !jobs[i].pre && (pmode === 'approve' || pmode === 'generate')) {
+        // not sent: kept on the lead for the Pitch approvals page (approve) or for you to use (generate)
+        await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { 'Pitch Subject': e.subject || '', 'Pitch Draft': e.body, Status: pmode === 'approve' ? 'Awaiting Approval' : 'Pitch Ready', 'Sent From': from } }]);
+        log('send', `Pitch written for ${lead['Business Name']} - ${pmode === 'approve' ? 'waiting for your approval' : 'ready to use'}`); sent++; continue;
+      }
+      if (stage === 0 && pmode === 'draft') {
+        await mail.saveDraft({ to, from, subject: e.subject || ('quick idea for ' + lead['Business Name']), text: e.body + '\n\n' + signature(sx), fromName: senderName(sx) });
+        await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { 'Pitch Subject': e.subject || '', 'Pitch Draft': e.body, Status: 'Draft Saved', 'Sent From': from } }]);
+        log('send', `Pitch for ${lead['Business Name']} saved as a Gmail draft in ${from}`); sent++; continue;
+      }
       const text = e.body + '\n\n' + signature(sx);
       if (stage === 0) {
-        const r = await mail.send({ to, from, subject: e.subject || ('quick idea for ' + lead['Business Name']), text, fromName: senderName(sx) });
-        await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { Status: 'Pitched', 'Pitched On': day, 'Email Subject': e.subject, 'Message ID': r.messageId, 'Thread ID': r.messageId, 'Template Used': e.tpl ? e.tpl.Name : 'AI', 'Sent From': r.from || from } }]);
+        const r = await mail.send({ to, from, subject: e.subject || ('quick idea for ' + lead['Business Name']), text, fromName: senderName(sx), unsub: true });
+        await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { Status: 'Pitched', 'Pitched On': day, 'Email Subject': e.subject, 'Message ID': r.messageId, 'Thread ID': r.messageId, 'Template Used': (e.tpl ? e.tpl.Name : 'AI') + (e.style ? ` · ${e.style} subject` : ''), 'Sent From': r.from || from } }]);
       } else {
         const subj = 'Re: ' + String(lead['Email Subject'] || '').replace(/^re:\s*/i, '');
-        await mail.send({ to, from, subject: subj, text, fromName: senderName(sx), inReplyTo: lead['Message ID'], references: lead['Message ID'] });
+        await mail.send({ to, from, subject: subj, text, fromName: senderName(sx), inReplyTo: lead['Message ID'], references: lead['Message ID'], unsub: true });
         const col = stage === 1 ? 'Follow-up 1 On' : 'Follow-up 2 On';
         await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { Status: stage === 1 ? 'Follow-up 1' : 'Follow-up 2', [col]: day } }]);
       }
-      sent++; meter.add('mail', 'sent'); if (state.inboxHealth[from]) state.inboxHealth[from].fails = 0;
+      sent++; meter.add('mail', 'sent'); state.lastSendAt[from] = Date.now(); if (state.inboxHealth[from]) state.inboxHealth[from].fails = 0;
       log('send', `${['Pitched', 'Follow-up 1 to', 'Follow-up 2 to'][stage]} ${lead['Business Name']} (${to}) from ${from}`);
     } catch (err) {
       log('send', `Could not email ${lead['Business Name']} from ${from}: ${err.message}`, 'error');
@@ -396,13 +543,15 @@ async function sendEmails(s, opts = {}) {
       // switch to another inbox that still has room today and try this lead again from there
       const other = stage === 0 && Object.keys(cap).find(u => u !== from && cap[u] > 0 && !inboxPaused(u));
       if (other) {
-        cap[other]--; if (paused) for (const j of jobs.slice(i + 1)) if (j.from === from && j.stage === 0) j.from = other;
+        cap[other]--;
+        // the failed inbox is paused: move its other first emails to this inbox only while it has room today (never past its daily limit); the rest wait for the next run
+        if (paused) for (const j of jobs.slice(i + 1)) if (j.from === from && j.stage === 0) { if (cap[other] > 0) { j.from = other; cap[other]--; } else j.skip = true; }
         try {
           const so = forLead(s, lead, other);
           if (so.SENDER_NAME !== sx.SENDER_NAME) { const e2 = await writeEmail(so, lead, 0).catch(() => null); if (e2 && e2.body) e = e2; } // the other inbox has its own sender: rewrite in their name
           const text = e.body + '\n\n' + signature(so);
-          const r = await mail.send({ to, from: other, subject: e.subject || ('quick idea for ' + lead['Business Name']), text, fromName: senderName(so) });
-          await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { Status: 'Pitched', 'Pitched On': day, 'Email Subject': e.subject, 'Message ID': r.messageId, 'Thread ID': r.messageId, 'Template Used': e.tpl ? e.tpl.Name : 'AI', 'Sent From': r.from || other } }]);
+          const r = await mail.send({ to, from: other, subject: e.subject || ('quick idea for ' + lead['Business Name']), text, fromName: senderName(so), unsub: true }); state.lastSendAt[other] = Date.now();
+          await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set: { Status: 'Pitched', 'Pitched On': day, 'Email Subject': e.subject, 'Message ID': r.messageId, 'Thread ID': r.messageId, 'Template Used': (e.tpl ? e.tpl.Name : 'AI') + (e.style ? ` · ${e.style} subject` : ''), 'Sent From': r.from || other } }]);
           sent++; meter.add('mail', 'sent'); log('send', `Switched inbox: pitched ${lead['Business Name']} (${to}) from ${other} instead of ${from}`);
           continue;
         } catch (err2) { sendProblem(other, err2); log('send', `Also failed from ${other}: ${err2.message}`, 'error'); }
@@ -449,7 +598,7 @@ async function checkReplies(s) {
   const seen = new Set(state.seen);
   // every sending inbox is checked; an inbox that cannot be read is reported but does not stop the others
   const msgs = [];
-  for (const a of mail.accounts()) { try { msgs.push(...await mail.fetchNew(since, seen, a.user)); } catch (e) { log('replies', `Could not read ${a.user}: ${e.message}`, 'error'); } }
+  for (const a of mail.accounts().filter(x => !x.off)) { try { msgs.push(...await mail.fetchNew(since, seen, a.user)); } catch (e) { log('replies', `Could not read ${a.user}: ${e.message}`, 'error'); } }
   if (!msgs.length) { const later = await answerHeld(s).catch(e => { log('replies', 'AI follow-up: ' + e.message, 'warn'); return 0; }); return 'No new emails' + (later ? `, ${later} answered by AI after a holding reply` : ''); }
   const rows = await store.read('Raw Leads', true);
   const byEmail = {}, byMsg = {}, byDomain = {};
@@ -522,7 +671,9 @@ async function checkReplies(s) {
     const sm = forLead(s, lead, m.inbox);
     const ask = () => gemini(P.reply(sm, { lead, subject: m.subject, text }, tpls.length ? pick(tpls) : null), s.GEMINI_MODEL, { priority: 'reply' });
     let a, aiFailed = false;
-    try { a = (await ask()) || (await ask()); } catch (e) {
+    // the Unsubscribe link in Gmail sends an email with just this subject: no AI needed, never answered
+    if (/^\s*unsubscribe\s*$/i.test(String(m.subject || '')) && String(text || '').trim().length < 200) a = { category: 'unsubscribe', reply: '', summary: 'Clicked Unsubscribe in their email app', lead_score: 'Cold' };
+    else try { a = (await ask()) || (await ask()); } catch (e) {
       if (aiUnavailable(e)) {
         // wait for the AI first (best answer); if it is still out after REPLY_FALLBACK_MINUTES, send a safe reply without it
         if (!state.firstSeen[m.messageId]) { state.firstSeen[m.messageId] = Date.now(); persist(); }
@@ -561,8 +712,12 @@ async function checkReplies(s) {
     }
     done(m); handled++; delete state.tries[m.messageId]; delete state.firstSeen[m.messageId];
     const map = { interested: 'Interested', question: 'Replied', referral: 'Replied', other: 'Replied', not_interested: 'Not Interested', unsubscribe: 'Do Not Contact' };
+    // ready to buy: the AI says interested, or a question/referral that is Hot or shows buying signals (price, call, timing, proposal...)
+    const sig = buyingSignals(text);
+    const ready = a.category === 'interested' || (['question', 'referral', 'other'].includes(a.category) && !a.safe && (a.lead_score === 'Hot' || (sig.length >= 1 && a.lead_score !== 'Cold')));
     const set = { 'Last Reply On': today(), 'Reply Category': a.category, Notes: [lead.Notes, `${today()}: ${a.summary || a.category} (${replied ? (draft ? 'reply saved as draft' : 'agent replied') : 'no reply sent'})`].filter(Boolean).join(' | ').slice(0, 1500) };
     if (map[a.category]) set.Status = map[a.category];
+    if (ready) set.Status = 'Interested';
     await store.update('Raw Leads', 'Lead ID', [{ key: lead['Lead ID'], set }]);
     // keep the full conversation for the Replies page: who wrote, what they said, what we answered
     const how = aiFailed ? 'Not sent - please answer' : !needsReply ? 'No reply needed' : !replied ? 'Not sent - please answer' : draft ? 'Draft saved in Gmail' : a.safe ? 'Holding reply sent - please answer' : 'Agent replied';
@@ -572,12 +727,11 @@ async function checkReplies(s) {
     if (state.savedReply[m.messageId]) { const { 'Reply ID': rid, ...set } = row; await store.update('Replies', 'Reply ID', [{ key: rid, set }]).catch(e => log('replies', 'Could not update the Replies tab: ' + e.message, 'warn')); delete state.savedReply[m.messageId]; persist(); }
     else await store.append('Replies', [row]).catch(e => log('replies', 'Could not save to the Replies tab: ' + e.message, 'warn'));
     log('replies', `${lead['Business Name']}: ${a.category}${replied ? (draft ? ', draft saved' : ', replied') : ''}`);
-    if (a.category === 'interested') {
+    if (ready) {
       const alert = yes(s.ALERT_TEAM_FOR_EMAIL_LEADS) && s.TEAM_LEADER_EMAIL;
-      const q = { 'Lead ID': lead['Lead ID'], 'Date Qualified': today(), Source: lead.Source || 'Email', 'Business Name': lead['Business Name'], 'Contact Name': lead['Contact Name'], Email: lead.Email, LinkedIn: lead.LinkedIn, Phone: lead.Phone, Website: lead.Website, Country: lead.Country, 'Service Needed': a.service_needed || lead['Best Service'], Budget: a.budget || '', Timeline: a.timeline || '', 'Lead Score': a.lead_score || 'Warm', 'Their Message': text.slice(0, 1500), Summary: a.summary || '', 'Next Step': a.next_step || '', Owner: s.TEAM_LEADER_NAME || '', 'Team Alerted': alert ? today() : '' };
+      const q = { 'Lead ID': lead['Lead ID'], 'Date Qualified': today(), Source: lead.Source || 'Email', 'Business Name': lead['Business Name'], 'Contact Name': lead['Contact Name'], Email: lead.Email, LinkedIn: lead.LinkedIn, Phone: lead.Phone, Website: lead.Website, Country: lead.Country, 'Service Needed': a.service_needed || (/@/.test(String(lead['Best Service'] || '')) ? '' : lead['Best Service']), Budget: a.budget || '', Timeline: a.timeline || '', 'Lead Score': a.lead_score || (sig.length >= 2 ? 'Hot' : 'Warm'), 'Their Message': text.slice(0, 1500), Summary: a.summary || '', 'Next Step': a.next_step || '', Owner: s.TEAM_LEADER_NAME || '', 'Team Alerted': alert ? today() : '' };
       await upsertQualified(q);
-      if (alert) await alertTeam(s, `Hot lead (email): ${q['Business Name']} - ${q['Service Needed']}`,
-        `A lead replied to our email and is interested.\n\nBusiness: ${q['Business Name']}\nContact: ${q['Contact Name'] || '-'} | ${q.Email} | ${q.Phone || '-'}\nWebsite: ${q.Website}\nLinkedIn: ${q.LinkedIn || '-'}\nCountry: ${q.Country}\nService needed: ${q['Service Needed']}\nLead score: ${q['Lead Score']}\nBudget: ${q.Budget || '-'} | Timeline: ${q.Timeline || '-'}\n\nWhat they said:\n${q['Their Message']}\n\nSummary: ${q.Summary}\nSuggested next step: ${q['Next Step']}`);
+      if (alert) { const h = hotAlert(s, lead, { ...a, reply: replied ? reply : '' }, text, sig, 'email'); await alertTeam(s, h.subject, h.body); }
     } else if (a.safe && replied && a.category === 'question' && s.TEAM_LEADER_EMAIL) {
       // the AI could not answer properly: a person must follow up
       await alertTeam(s, `Lead replied, please answer: ${lead['Business Name']}`,
@@ -643,7 +797,7 @@ async function confirmQualified(id, d, by) {
     'Service Needed': need('service', 'Service they want'), 'Requirement Details': need('requirement', 'Their requirement'),
     'Call Done On': String(d.callOn || '').slice(0, 20) || today(), Budget: String(d.budget || '').slice(0, 200), Timeline: String(d.timeline || '').slice(0, 200),
     'Decision Maker': String(d.decisionMaker || '').slice(0, 200), 'Next Step': String(d.nextStep || q['Next Step'] || '').slice(0, 500) };
-  if (!d.readyToWork) throw new Error('Tick "They want to work with AAVORAA" to confirm.');
+  if (!d.readyToWork) throw new Error('Tick the box at the top to confirm.');
   await store.update('Qualified Leads', 'Lead ID', [{ key: id, set }]);
   log('qualified', `${q['Business Name'] || q['Contact Name']} confirmed as a qualified lead by ${by}`);
   const s = await store.settings();
@@ -662,9 +816,36 @@ async function upsertQualified(q) {
   if (rows.find(r => r['Lead ID'] === q['Lead ID'])) { const { 'Lead ID': id, ...set } = q; await store.update('Qualified Leads', 'Lead ID', [{ key: id, set }]); }
   else await store.append('Qualified Leads', [q]);
 }
+// ---- ready-to-buy: buying signals in what a lead wrote, and the alert the team head gets
+const SIGNALS = [
+  [/\b(price|pricing|cost|costs|quote|quotation|estimate|budget|how much|rates?|charges?|fees?|package)\b/i, 'asked about price'],
+  [/\b(call|meet|meeting|zoom|google meet|teams|chat|discuss|talk|schedule|appointment|available|availability)\b/i, 'wants to talk / meet'],
+  [/\b(when can|how soon|timeline|start|asap|urgent|this week|next week|this month|deadline|launch)\b/i, 'asked about timing'],
+  [/\b(proposal|portfolio|samples?|case stud(y|ies)|examples?|details|brochure|more info(rmation)?)\b/i, 'asked for details / proposal'],
+  [/\b(interested|sounds good|let'?s (do|go|proceed)|go ahead|we need|we are looking|looking for|need help|yes please)\b/i, 'said they are interested / have a need'],
+];
+function buyingSignals(text) { const t = String(text || '').slice(0, 3000); return SIGNALS.filter(([re]) => re.test(t)).map(([, why]) => why); }
+function hotAlert(s, lead, a, text, sig, channel) {
+  const first = String(lead['Contact Name'] || '').trim().split(/\s+/)[0] || 'there';
+  const issues = String(lead['Website Issues'] || '').split(';').map(x => x.trim()).filter(Boolean).slice(0, 3);
+  const service = a.service_needed || lead['Best Service'] || String(lead['What They Need'] || '').split(':')[0] || 'our services';
+  const opener = `Hi ${first}, this is ${s.TEAM_LEADER_NAME || 'the team lead'} from ${s.COMPANY}. Thanks for your reply about ${service}.` + (issues.length ? ` I had a quick look at ${lead['Business Name'] || 'your business'}: ${issues[0]}${issues[1] ? ', and ' + issues[1] : ''}.` : '') + ' Can I ask a couple of questions about what you want to achieve, then share how we would do it and a rough price?';
+  const heat = a.lead_score || (sig.length >= 2 ? 'Hot' : 'Warm');
+  return {
+    subject: `${heat === 'Hot' ? 'READY TO BUY' : 'Hot lead'} (${channel}): ${lead['Business Name'] || lead['Contact Name'] || lead.Email} - ${service}`.slice(0, 180),
+    body: [`${heat === 'Hot' ? 'This lead looks READY TO BUY. Please call or reply today.' : 'This lead is interested. Please follow up today.'}`, '',
+      `WHO\nBusiness: ${lead['Business Name'] || '-'}\nContact: ${lead['Contact Name'] || '-'} | ${lead.Email || '-'} | ${lead.Phone || 'no phone'}\nWebsite: ${lead.Website || '-'}${lead.LinkedIn ? '\nLinkedIn: ' + lead.LinkedIn : ''}\nWhere: ${[lead.City, lead.Country].filter(Boolean).join(', ') || '-'} | Industry: ${lead.Industry || '-'}`, '',
+      `HOW HOT: ${heat}${sig.length ? '\nBuying signals: ' + sig.join(', ') : ''}${a.budget ? '\nBudget: ' + a.budget : ''}${a.timeline ? '\nTimeline: ' + a.timeline : ''}`, '',
+      `WHAT THEY WANT\n${a.summary || '-'}\nService: ${service}${issues.length ? '\nWhat we found on their site: ' + issues.join('; ') : ''}`, '',
+      `WHAT THEY WROTE\n${String(text || '').slice(0, 1200)}`, '',
+      `SUGGESTED CALL OPENER\n"${opener}"`, '',
+      `NEXT STEP\n${a.next_step || 'Call or reply today, book a 20-minute call, then send a short proposal with a price range.'}${a.reply ? '\n\nThe agent already replied to them:\n' + String(a.reply).slice(0, 600) : ''}`].join('\n'),
+    heat,
+  };
+}
 async function alertTeam(s, subject, body) {
   try {
-    await mail.send({ to: s.TEAM_LEADER_EMAIL, subject, text: `Hi ${s.TEAM_LEADER_NAME || 'team'},\n\n${body}\n\nSaved in Qualified Leads.\n- ${s.COMPANY} Lead Agent`, fromName: `${s.COMPANY} Lead Agent` });
+    await mail.send({ to: s.TEAM_LEADER_EMAIL, from: workingInbox(), subject, text: `Hi ${s.TEAM_LEADER_NAME || 'team'},\n\n${body}\n\nSaved in Qualified Leads.\n- ${s.COMPANY} LeadPilot AI`, fromName: `${s.COMPANY} LeadPilot AI` });
     log('alerts', 'Team leader alerted: ' + subject);
   } catch (e) { log('alerts', 'Could not alert team leader: ' + e.message, 'error'); }
 }
@@ -688,33 +869,40 @@ function linkedinPlain(s, p) {
 }
 
 async function linkedinProspects(s, opts = {}) {
+  if (!String(s.LEAD_SOURCES || 'linkedin').toLowerCase().includes('linkedin') && !opts.force) return 'LinkedIn research is switched off (Settings → Lead finding → Lead sources)';
   const prof = opts.noProfile ? null : nextProfile(opts.profile);
   if (prof) s = ai.overlay(s, prof);
-  const industry = opts.industry || pick(list(s.INDUSTRIES)), city = opts.city || pick(list(s.CITIES));
+  const industry = opts.industry || weightedPick(list(s.INDUSTRIES), (state.focus || {}).industries), city = opts.city || weightedPick(list(s.CITIES), (state.focus || {}).cities);
   // the free web search gives about 10 results a search and no OR: one search per role instead
-  const query = web.useApify() ? `site:linkedin.com/in ("founder" OR "co-founder" OR "CEO" OR "owner" OR "managing director") "${industry}" "${city}"`
-    : ['founder', 'CEO', 'owner'].map(role => `linkedin ${role} ${industry} ${city}`).join('\n');
+  const titles = list(s.TARGET_TITLES).length ? list(s.TARGET_TITLES) : ['founder', 'co-founder', 'CEO', 'owner', 'managing director'];
+  const query = web.useApify() ? `site:linkedin.com/in (${titles.slice(0, 8).map(t => `"${t}"`).join(' OR ')}) "${industry}" "${city}"`
+    : (list(s.TARGET_TITLES).slice(0, 4).length ? list(s.TARGET_TITLES).slice(0, 4) : ['founder', 'CEO', 'owner']).map(role => `linkedin ${role} ${industry} ${city}`).join('\n');
   log('linkedin', `Searching LinkedIn via ${web.useApify() ? 'Google (Apify)' : 'free web search'}: ${industry} in ${city}`);
   const pages = await web.googleSearch(query);
   const keyOf = u => (String(u || '').toLowerCase().split('/in/')[1] || '').split(/[/?#]/)[0];
   const existing = new Set((await store.read('LinkedIn Leads')).map(r => keyOf(r['LinkedIn URL'])).filter(Boolean));
   const max = Number(s.LINKEDIN_PER_RUN || 10);
-  const people = [];
+  const people = []; let skippedLi = 0;
   for (const page of pages) for (const r of (page.organicResults || [])) {
     const url = String(r.url || '').split('?')[0]; const k = keyOf(url);
     if (!/linkedin\.com\/in\//i.test(url) || !k || existing.has(k) || people.length >= max) continue;
     existing.add(k);
-    people.push({ ...parseLinkedIn(r.title, r.description), url, snippet: r.description || '', industry, location: city });
+    const person = { ...parseLinkedIn(r.title, r.description), url, snippet: r.description || '', industry, location: city };
+    // same targeting as map leads: no competitors, investors or accelerators (Settings -> SKIP_CATEGORIES)
+    const kind = [person.title, person.company, person.snippet].join(' | ').toLowerCase();
+    if (list(s.SKIP_CATEGORIES).some(w => kind.includes(w.toLowerCase()))) { skippedLi++; continue; }
+    people.push(person);
   }
   const rows = [];
   for (const p of people) {
     const a = await linkedinMessages(s, p);
+    if (Number(s.MIN_FIT_TO_ADD) > 0 && Number(a.fit_score) > 0 && Number(a.fit_score) < Number(s.MIN_FIT_TO_ADD)) { skippedLi++; continue; } // the AI says they do not need us
     rows.push({ Profile: prof ? prof['Profile ID'] : '', 'Lead ID': newId('LI'), 'Date Found': today(), Name: p.name, Title: p.title, Company: p.company, Industry: industry, Location: city, 'LinkedIn URL': p.url, 'Fit Score': a.fit_score || '', 'Best Service': a.best_service || '', 'Connection Note': clean(a.connection_note).slice(0, 280), 'First Message': clean(a.first_message), Status: 'To Connect', Notes: a.plain ? 'Messages written without AI' : '' });
   }
   await store.append('LinkedIn Leads', rows);
   // also reach them by email: find their company's website and email address, and queue it for pitching
   const emailed = rows.length ? await emailLinkedInCompanies(s, rows) : 0;
-  const msg = `Added ${rows.length} LinkedIn prospects (${industry}, ${city}), ${emailed} of their companies queued for email`;
+  const msg = `Added ${rows.length} LinkedIn prospects (${industry}, ${city}), ${emailed} of their companies queued for email` + (skippedLi ? ` (skipped ${skippedLi}: competitor, investor or low AI fit)` : '');
   log('linkedin', msg); return msg;
 }
 // AI-written connection note + first message, or plain ones when the AI is out (never empty)
@@ -862,6 +1050,124 @@ async function linkedinFollow(s) {
   return `Handled ${work.length} LinkedIn updates`;
 }
 
+
+// ---------------------------------------------------------------- 07 AI advisor & risk manager
+// Every hour: reads the results, finds risks, fixes the safe ones by itself, steers lead finding toward the industries
+// and cities that reply, and (once a day) the AI writes a short brief for the owner and the team head.
+const since = n => new Date(Date.now() + 5.5 * 3600e3 - n * 864e5).toISOString().slice(0, 10);
+const pct = (a, b) => b ? Math.round(a / b * 1000) / 10 : 0;
+const foundBy = r => { const m = String(r.Notes || '').match(/Found by: "([^"]+)" in ([^|]+)/); return m ? { ind: m[1].trim(), city: m[2].trim() } : null; };
+const LOGIN_FAIL = /invalid login|5\.7\.8|5\.7\.9|534|535|log in with your web browser|username and password not accepted/i;
+function weightedPick(arr, w) {
+  const ws = arr.map(x => Math.max(0.2, Number((w || {})[String(x).toLowerCase()] || 1))), tot = ws.reduce((a, b) => a + b, 0);
+  let r = Math.random() * tot; for (let i = 0; i < arr.length; i++) { r -= ws[i]; if (r <= 0) return arr[i]; } return arr[arr.length - 1];
+}
+function segments(rows, key) {
+  const seg = {};
+  for (const r of rows) { const k = key(r); if (!k) continue; const o = seg[k] = seg[k] || { name: k, sent: 0, replied: 0, interested: 0 }; o.sent++; if (r['Last Reply On']) o.replied++; if (r.Status === 'Interested') o.interested++; }
+  return Object.values(seg).map(o => ({ ...o, replyRate: pct(o.replied, o.sent) }));
+}
+// weight for each search term: better replies = searched more often, many sends with no reply = searched less
+function focusWeights(terms, segs) {
+  const out = {};
+  for (const t of terms) {
+    const tl = t.toLowerCase(), words = tl.split(/[^a-z]+/).filter(w => w.length > 3);
+    const mine = segs.filter(g => g.name.toLowerCase() === tl || words.some(w => g.name.toLowerCase().includes(w)));
+    const sent = mine.reduce((a, g) => a + g.sent, 0); if (sent < 8) continue;
+    const rr = mine.reduce((a, g) => a + g.replied, 0) / sent, ir = mine.reduce((a, g) => a + g.interested, 0) / sent;
+    out[tl] = Math.round(Math.max(0.3, Math.min(4, sent >= 25 && rr === 0 ? 0.4 : 1 + rr * 25 + ir * 60)) * 10) / 10;
+  }
+  return out;
+}
+async function advisorRun(s, opts = {}) {
+  const raw = await store.read('Raw Leads', true), rep = await store.read('Replies', true).catch(() => []), d7 = since(7), d14 = since(14), day = today();
+  const own = raw.filter(r => !/^Import/i.test(String(r.Source || '')));
+  const sent7 = raw.filter(r => String(r['Pitched On'] || '') >= d7), bounced7 = sent7.filter(r => r.Status === 'Bounced');
+  const human = rep.filter(r => String(r['Received On'] || '').slice(0, 10) >= d7 && !['automatic', 'out_of_office', 'new'].includes(r.Category));
+  const unsub7 = human.filter(r => r.Category === 'unsubscribe').length, interested7 = human.filter(r => r.Category === 'interested').length;
+  const rules = qualRules(s), waiting = raw.filter(r => ['New', 'Low Fit'].includes(r.Status) && validEmail(r.Email));
+  const ready = waiting.filter(r => !yes(s.PITCH_ONLY_QUALIFIED || 'no') || ['Qualified', 'High-Priority'].includes(leadStage(r, s, rules))).length;
+  const inb = inboxHealth(s), working = inb.filter(i => !i.paused), capacity = working.reduce((t, i) => t + i.limit, 0);
+  const stuck = raw.filter(r => r.Status === 'Send Failed' && !r['Pitched On'] && LOGIN_FAIL.test(String(r.Notes || '').split(' | ').pop()));
+  const skipWords = list(s.SKIP_CATEGORIES).map(x => x.toLowerCase());
+  const rivals = skipWords.length ? waiting.filter(r => skipWords.some(w => (String(r.Industry || '') + ' | ' + String(r['Business Name'] || '')).toLowerCase().includes(w))) : [];
+  const risks = [], actions = [], auto = yes(s.AUTO_FIX ?? 'yes');
+  const add = (level, title, detail, fix) => risks.push({ level, title, detail, fix: fix || '' });
+  // 1. sends that failed only because an inbox's Gmail login stopped working: queue them again for the inboxes that work
+  if (stuck.length) {
+    if (auto && working.length) { await store.update('Raw Leads', 'Lead ID', stuck.map(r => ({ key: r['Lead ID'], set: { Status: 'New', Notes: [r.Notes, `${day}: advisor - the send failed because an inbox login stopped working; queued again for a working inbox`].join(' | ').slice(-1500) } }))); actions.push(`Queued ${stuck.length} lead(s) again whose email failed only because an inbox's Gmail login stopped working`); }
+    else add('warn', `${stuck.length} leads stuck after inbox login errors`, 'Their email failed only because an inbox could not log in to Gmail.', 'Fix the inbox (new App Password) or turn it off');
+  }
+  // 2. competitors waiting in the queue
+  if (rivals.length) {
+    if (auto) { await store.update('Raw Leads', 'Lead ID', rivals.map(r => ({ key: r['Lead ID'], set: { Status: 'Rejected', Notes: [r.Notes, `${day}: advisor - competitor, not emailed - was ${r.Status}`].filter(Boolean).join(' | ').slice(-1500) } }))); actions.push(`Stopped ${rivals.length} competitor lead(s) before they were emailed`); }
+    else add('warn', `${rivals.length} competitors waiting to be emailed`, 'They match your skip list.', 'Mark them Rejected');
+  }
+  // 3. bounces (Gmail limits accounts above about 5%)
+  const bRate = pct(bounced7.length, sent7.length);
+  if (sent7.length >= 40 && bRate > 5) {
+    if (auto && String(s.GUESS_EMAILS || 'no').toLowerCase() === 'yes') { await store.saveSettings({ GUESS_EMAILS: 'no' }); actions.push(`Bounce rate ${bRate}%: stopped guessing info@ addresses (the main cause of bounces)`); }
+    add('high', `Bounce rate ${bRate}% in 7 days`, `${bounced7.length} of ${sent7.length} emails bounced. Above 5% Gmail starts limiting your inboxes.`, 'Only email addresses found on the website; check the bounced list');
+  } else if (sent7.length >= 40 && bRate > 3) add('warn', `Bounce rate ${bRate}% in 7 days`, `${bounced7.length} of ${sent7.length} emails bounced (keep it under 3%).`, 'Watch it; guessed addresses bounce most');
+  // 4. unsubscribes / complaints
+  const uRate = pct(unsub7, sent7.length);
+  if (sent7.length >= 50 && uRate > 2) add('high', `Unsubscribe rate ${uRate}%`, `${unsub7} people asked to be removed this week. Too many complaints hurt delivery.`, 'Target closer to your ideal customer and soften the first email');
+  // 4b. subject-line test: which style gets most replies
+  if (yes(s.TEST_SUBJECTS || 'yes')) {
+    const st = subjectStats(raw), done = Object.values(st).reduce((x, y) => x + y.sent, 0);
+    const line = Object.entries(st).map(([k, v]) => `${k} ${v.replied}/${v.sent} (${pct(v.replied, v.sent)}%)`).join(', ');
+    if (Object.values(st).every(v => v.sent >= MIN_TEST)) { const best = Object.entries(st).sort((a, b) => (b[1].replied + 1) / (b[1].sent + 2) - (a[1].replied + 1) / (a[1].sent + 2))[0][0]; add('ok', `Subject test: "${best}" style wins`, `Replies per style: ${line}. Most new emails now use it.`); }
+    else if (done) add('ok', 'Subject test running', `Replies per style so far: ${line}. A winner is picked after ${MIN_TEST} emails each.`);
+  }
+  // 5. inboxes
+  for (const i of inb.filter(i => i.paused)) add(i.off ? 'ok' : 'warn', `${i.off ? 'Inbox turned off' : 'Inbox paused'}: ${i.user}`, i.reason || '', i.off ? '' : /login/i.test(i.reason || '') ? 'Make a new App Password for it (Connections page), or turn it off' : 'It turns on again by itself');
+  if (!working.length) add('high', 'No inbox can send', 'Every sending inbox is paused or off.', 'Fix an inbox on the Connections page');
+  // 6. pipeline: will the agent run out of good leads?
+  if (capacity && ready < capacity) add('warn', `Only ${ready} qualified leads waiting`, `Your inboxes can send about ${capacity} emails a day.`, 'Lead finding keeps adding more; add cities or industries to grow faster');
+  // 6b. Apify credit (paid lead source): warn early; when it is out the free sources take over by themselves
+  const ap = await web.apifyUsage().catch(() => null);
+  if (ap && ap.paused) add('warn', 'Apify paused: credit used up or blocked', `Lead finding uses the free sources until ${new Date(ap.until).toLocaleString()}, then tries Apify again. (${ap.why})`, 'Upgrade Apify, or wait for next month\'s credit');
+  else if (ap && ap.limit && ap.used / ap.limit >= 0.8) add(ap.used / ap.limit >= 0.95 ? 'high' : 'warn', `Apify credit ${Math.round(ap.used / ap.limit * 100)}% used this month`, `$${ap.used.toFixed(2)} of $${ap.limit.toFixed(2)}. When it runs out, lead finding switches to the free sources by itself.`, 'Nothing to do; upgrade Apify if you want Google Maps quality all month');
+  // 7. results
+  const sentAll = sent7.length, rRate = pct(human.length, sentAll);
+  if (sentAll >= 100 && rRate < 1) add('warn', `Reply rate ${rRate}% this week`, `${human.length} real replies from ${sentAll} emails.`, 'Try a shorter first email that names one problem on their site, and ask an easy question');
+  // insights: what replies (own leads emailed in the last 14 days, or all time if too few)
+  let pool = own.filter(r => String(r['Pitched On'] || '') >= d14); if (pool.length < 60) pool = own.filter(r => r['Pitched On']);
+  const byInd = segments(pool, r => (foundBy(r) || {}).ind || String(r.Industry || '').toLowerCase()).filter(g => g.sent >= 5);
+  const byCity = segments(pool, r => (foundBy(r) || {}).city || String(r.City || '')).filter(g => g.sent >= 5);
+  const rank = a => a.slice().sort((x, y) => y.interested - x.interested || y.replyRate - x.replyRate || y.sent - x.sent);
+  const top = rank(byInd).filter(g => g.replied).slice(0, 5), bottom = byInd.filter(g => g.sent >= 15 && !g.replied).sort((a, b) => b.sent - a.sent).slice(0, 5);
+  // steer lead finding toward what works
+  const focus = { industries: focusWeights(list(s.INDUSTRIES), byInd), cities: focusWeights(list(s.CITIES), byCity), at: new Date().toISOString() };
+  if (yes(s.AUTO_FOCUS ?? 'yes')) state.focus = focus;
+  const up = Object.entries(focus.industries).filter(([, w]) => w > 1.3).map(([k]) => k), down = Object.entries(focus.industries).filter(([, w]) => w < 0.8).map(([k]) => k);
+  if (yes(s.AUTO_FOCUS ?? 'yes') && (up.length || down.length)) actions.push(`Lead finding steered: more ${up.slice(0, 4).join(', ') || '-'}; less ${down.slice(0, 4).join(', ') || '-'}`);
+  const stats = { sent7: sentAll, bounceRate: bRate, replies7: human.length, replyRate: rRate, interested7, unsub7, ready, capacity, inboxesWorking: working.length, inboxes: inb.length };
+  // the AI brief, once a day (a plain one when the AI is not available)
+  const prev = state.advisor || {};
+  let brief = prev.day === day && !opts.force ? prev.brief : null;
+  if (!brief && ai.canUse('low')) {
+    try {
+      const a = await gemini(`You are the head of sales operations at ${s.COMPANY}${s.COMPANY_DESCRIPTION ? ', ' + s.COMPANY_DESCRIPTION : ''}. ${s.COMPANY} sells: ${String(s.SERVICES || '').slice(0, 300)}.\nThis is the AI lead agent's last 7 days:\n${JSON.stringify({ stats, risks: risks.map(r => r.title), bestSegments: top, noReplySegments: bottom, changesMade: actions })}\n\nWrite a short brief for the owner in plain, simple English: what worked, what did not, the single most important thing to do next, and the biggest risk. Be concrete (use the numbers and segment names). No hype.\nReturn ONLY JSON: {"bullets": ["4 or 5 short sentences"]}`, s.GEMINI_MODEL, { priority: 'low' });
+      if (a && Array.isArray(a.bullets) && a.bullets.length) brief = a.bullets.map(x => clean(String(x))).filter(Boolean).slice(0, 6);
+    } catch (e) { log('advisor', 'AI brief skipped: ' + e.message, 'warn'); }
+  }
+  if (!brief) brief = [
+    `This week: ${sentAll} emails sent, ${human.length} real replies (${rRate}%), ${interested7} interested.`,
+    top.length ? `Best so far: ${top.slice(0, 3).map(g => `${g.name} (${g.replied}/${g.sent} replied)`).join(', ')}.` : 'Not enough replies yet to see which industries work best.',
+    bottom.length ? `No replies yet from: ${bottom.slice(0, 3).map(g => `${g.name} (${g.sent} sent)`).join(', ')}.` : '',
+    risks.find(r => r.level === 'high') ? `Biggest risk: ${risks.find(r => r.level === 'high').title}.` : 'No serious risk right now.',
+  ].filter(Boolean);
+  const newHigh = risks.filter(r => r.level === 'high' && !(prev.risks || []).some(p => p.title === r.title));
+  for (const r of newHigh) alarm('advisor', r.title, `${r.detail} ${r.fix ? 'What to do: ' + r.fix : ''}`.trim());
+  const today_actions = prev.day === day ? [...(prev.actions || [])] : [];
+  for (const a of actions) today_actions.unshift(`${new Date().toISOString().slice(11, 16)} UTC - ${a}`);
+  state.advisor = { at: new Date().toISOString(), day, brief, risks, actions: today_actions.slice(0, 20), top, bottom, stats, focus: { up, down } };
+  persist();
+  for (const a of actions) log('advisor', a);
+  return `${risks.filter(r => r.level !== 'ok').length} risk(s), ${actions.length} automatic fix(es)` + (actions.length ? ': ' + actions.join('; ') : '');
+}
+
 // ---------------------------------------------------------------- 06 daily report
 async function dailyReport(s) {
   const to = String(s.REPORT_EMAILS || s.TEAM_LEADER_EMAIL || '').trim();
@@ -872,8 +1178,9 @@ async function dailyReport(s) {
   const tq = qual.filter(q => String(q['Date Qualified']) === t);
   const body = `Daily report - ${t}\n\nTODAY\nNew leads found: ${n(r => String(r['Date Found']) === t)}\nFirst emails sent: ${n(r => String(r['Pitched On']) === t)}\nFollow-ups sent: ${n(r => String(r['Follow-up 1 On']) === t || String(r['Follow-up 2 On']) === t)}\nReplies received: ${n(r => String(r['Last Reply On']) === t)}\nNew qualified leads: ${tq.length}\nNew LinkedIn prospects: ${li.filter(r => String(r['Date Found']) === t).length}\n\n` +
     (tq.length ? 'QUALIFIED TODAY\n' + tq.map(q => `- ${q['Business Name'] || q['Contact Name']} (${q.Source}) - ${q['Service Needed']} - ${q['Lead Score']}`).join('\n') + '\n\n' : '') +
-    `ALL TIME\nRaw leads: ${raw.length} (waiting: ${n(r => r.Status === 'New')}, no email: ${n(r => r.Status === 'No Email')})\nEmailed: ${n(r => r['Pitched On'])} | Replied: ${n(r => r['Last Reply On'])} | Interested: ${n(r => r.Status === 'Interested')} | Bounced: ${n(r => r.Status === 'Bounced')}\nQualified: ${qual.length}\nLinkedIn: ${li.length} total, ${li.filter(r => r.Status === 'To Connect').length} waiting to connect\n\n- ${s.COMPANY} Lead Agent`;
-  await mail.send({ to, subject: `${s.COMPANY} leads report - ${t}`, text: body, fromName: `${s.COMPANY} Lead Agent` });
+    `ALL TIME\nRaw leads: ${raw.length} (waiting: ${n(r => r.Status === 'New')}, no email: ${n(r => r.Status === 'No Email')})\nEmailed: ${n(r => r['Pitched On'])} | Replied: ${n(r => r['Last Reply On'])} | Interested: ${n(r => r.Status === 'Interested')} | Bounced: ${n(r => r.Status === 'Bounced')}\nQualified: ${qual.length}\nLinkedIn: ${li.length} total, ${li.filter(r => r.Status === 'To Connect').length} waiting to connect\n\n- ${s.COMPANY} LeadPilot AI`;
+  const adv = state.advisor; const advText = adv ? `\n\nAI ADVISOR\n${(adv.brief || []).map(b => '- ' + b).join('\n')}${(adv.risks || []).filter(r => r.level !== 'ok').length ? '\n\nRISKS\n' + adv.risks.filter(r => r.level !== 'ok').map(r => `- [${r.level}] ${r.title}${r.fix ? ' -> ' + r.fix : ''}`).join('\n') : ''}${(adv.actions || []).length ? '\n\nFIXED AUTOMATICALLY TODAY\n' + adv.actions.map(a => '- ' + a).join('\n') : ''}` : '';
+  await mail.send({ to, from: workingInbox(), subject: `${s.COMPANY} leads report - ${t}`, text: body + advText, fromName: `${s.COMPANY} LeadPilot AI` });
   return 'Report sent to ' + to;
 }
 
@@ -886,6 +1193,7 @@ const JOBS = {
   linkedinFollow: { name: 'LinkedIn replies & team alerts', fn: linkedinFollow, every: () => 30 * 60e3 },
   recheck: { name: 'Re-check leads without email + email LinkedIn companies', fn: recheck, every: () => 6 * 3600e3 },
   report: { name: 'Daily report (8:30 PM)', fn: dailyReport, every: null },
+  advisor: { name: 'AI advisor & risk check', fn: advisorRun, every: () => 60 * 60e3 },
   importSend: { name: 'Email imported leads now (starts after every import)', fn: sendImported, every: null },
   social: { name: 'Scheduled social media posts', fn: s => require('./social').runScheduled(s, (m, l) => log('social', m, l)), every: () => 5 * 60e3 },
 };
@@ -932,6 +1240,9 @@ async function run(id, opts = {}) {
 let timer = null, lastSettings = null;
 async function tick() {
   if (!config.isConfigured()) return;
+  // a business account whose company questionnaire is not saved in its database yet: do nothing (no default targets)
+  if (config.get().onboardPending && !(await require('./onboard').apply())) return;
+  if (global.__AAV_WS__ && global.__AAV_WS__.id !== 'main' && !config.get().onboarded) return;
   let s;
   try { s = await store.settings(); lastSettings = s; } catch (e) { log('agent', 'Cannot read settings: ' + e.message, 'error'); return; }
   if (!yes(s.AGENT_ON)) return;
@@ -999,8 +1310,8 @@ async function emailLead(id, { to, subject, text }, by) {
   if (body.length < 5) throw new Error('Write the email first.');
   const s = await store.settings(), accs = mail.accounts();
   if (!accs.length) throw new Error('Gmail is not connected (Connections page).');
-  const main = accs[0].user, prev = sentFrom(lead, main);
-  const from = accs.some(a => a.user === prev) ? prev : main;
+  const main = accs[0].user, prev = sentFrom(lead, main), on = accs.find(a => !a.off) || accs[0];
+  const from = accs.some(a => a.user === prev && !a.off) ? prev : on.user;
   const day = today();
   const threaded = !!lead['Message ID'] && to.toLowerCase() === String(lead.Email || '').toLowerCase().trim();
   const subj = String(subject || '').trim() || (threaded ? 'Re: ' + String(lead['Email Subject'] || '').replace(/^re:\s*/i, '') : 'quick idea for ' + lead['Business Name']);
@@ -1040,7 +1351,7 @@ async function qualifiedReply(id, { channel, text, to }, by) {
     const accs = mail.accounts(); if (!accs.length) throw new Error('Gmail is not connected (Connections page).');
     const raw = (await store.read('Raw Leads', true)).find(r => r['Lead ID'] === id || String(r.Email || '').toLowerCase().trim() === to.toLowerCase());
     const main = accs[0].user, prev = raw ? sentFrom(raw, main) : main;
-    const from = accs.some(a => a.user === prev) ? prev : main;
+    const from = accs.some(a => a.user === prev && !a.off) ? prev : (accs.find(a => !a.off) || accs[0]).user;
     const thread = raw && raw['Message ID'] && String(raw.Email || '').toLowerCase().trim() === to.toLowerCase();
     const subject = thread ? 'Re: ' + String(raw['Email Subject'] || '').replace(/^re:\s*/i, '') : `${s.COMPANY} - next steps${q['Service Needed'] ? ' for ' + q['Service Needed'] : ''}`;
     await mail.send({ to, from, subject, text: body + '\n\n' + signature(as(s, from)), fromName: senderName(as(s, from)), ...(thread ? { inReplyTo: raw['Message ID'], references: raw['Message ID'] } : {}) });
@@ -1211,4 +1522,4 @@ async function callResult(id, status, note, by) {
       `${by} reached ${lead['Business Name']} by phone / WhatsApp and they are interested.\n\nPhone: ${lead.Phone}\nEmail: ${lead.Email || '-'}\nWebsite: ${lead.Website || '-'}\nNote: ${note || '-'}`);
   }
 }
-module.exports = { loadProfiles, nextProfile, forLead, interestedFollowUp, interestedFollowUpAll, interestedDue, fuJob: () => fuJob, blockedBy, senderFor: as, signature, failedRecipient, doubtfulEmail, whatsappReplyIn, whatsappRedraft, whatsappSentOut, confirmQualified, unconfirmQualified, alarms: () => state.alarms, clearAlarms: () => { state.alarms = []; persist(); }, inboxHealth, resumeInbox, foundToday, start, run, status, logs, JOBS, dailyLimit, sentOn, today, writeEmail, log, callResult, answerReply, replyDraft, draftFor, emailLead, qualifiedDraft, qualifiedReply, qualifiedThread, syncQualifiedEmail, linkedinAnswer, _internals: { heuristicFit, sendProblem, pauseInbox, inboxPaused, alarm, findToTarget, isAutomatic, answerHeld, personalEmail, knownLinkedInEmail, emailLinkedInCompanies, findLeads, sendEmails, sendImported, checkReplies, linkedinProspects, linkedinFollow, dailyReport, recheck, parseLinkedIn, discoverEmail } };
+module.exports = { advisor: () => state.advisor || null, advisorRun, buyingSignals, hotAlert, needAudit, sellsDigital, heuristicHave, leadStage, qualRules, loadProfiles, nextProfile, forLead, interestedFollowUp, interestedFollowUpAll, interestedDue, fuJob: () => fuJob, blockedBy, senderFor: as, signature, failedRecipient, doubtfulEmail, whatsappReplyIn, whatsappRedraft, whatsappSentOut, confirmQualified, unconfirmQualified, alarms: () => state.alarms, clearAlarms: () => { state.alarms = []; persist(); }, inboxHealth, resumeInbox, foundToday, start, run, status, logs, JOBS, dailyLimit, sentOn, today, writeEmail, log, callResult, answerReply, replyDraft, draftFor, emailLead, qualifiedDraft, qualifiedReply, qualifiedThread, syncQualifiedEmail, linkedinAnswer, _internals: { leadClock, leadAtWork, pickSubjectStyle, subjectStats, heuristicFit, sendProblem, pauseInbox, inboxPaused, alarm, findToTarget, isAutomatic, answerHeld, personalEmail, knownLinkedInEmail, emailLinkedInCompanies, findLeads, sendEmails, sendImported, checkReplies, linkedinProspects, linkedinFollow, dailyReport, recheck, parseLinkedIn, discoverEmail } };

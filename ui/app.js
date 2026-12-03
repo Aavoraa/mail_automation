@@ -5,7 +5,7 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = n => Number(n || 0).toLocaleString('en-IN');
-const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '–';
+const pct = (a, b) => { if (!b) return '–'; const v = a / b * 100; return (v > 0 && v < 10 ? Math.round(v * 10) / 10 : Math.round(v)) + '%'; };
 const root = () => $('#root');
 
 async function api(path, opts = {}) {
@@ -33,6 +33,14 @@ const brandWord = () => isAav() ? '<span class="wordmark" aria-label="AAVORAA">�
 const brandMark = cls => BR().logo ? `<img class="${cls}" src="${esc(BR().logo)}" alt="">` : isAav() ? `<img class="${cls}" src="/logo-mark.png" alt="">` : `<span class="${cls} initial">${esc(String(BR().name || 'L').trim().charAt(0).toUpperCase())}</span>`;
 const brandWordBig = () => isAav() ? '<span class="word" aria-label="AAVORAA">ΛΛVORΛΛ</span>' : `<span class="word plain">${esc(BR().name)}</span>`;
 
+/* ------------------------------------------------------------ business type: sales (products) / booking (services) / consult */
+const TERMS = {
+  consult: { interested: 'Interested leads', qualified: 'Qualified leads', kpiQ: 'confirmed, ready to work', confirm: '✓ Confirm as qualified', summary: '✓ Confirm as qualified (after the call)', ready: `They want to work with ${'{brand}'}`, svc: 'Service they want *', budget: 'Budget', timeline: 'Timeline', dm: 'Decision maker (name / role)', req: 'Their requirement *', callOn: 'Call done on' },
+  sales: { interested: 'Hot buyers', qualified: 'Deals won', kpiQ: 'deals won', confirm: '✓ Mark as deal won', summary: '✓ Mark as deal won (they agreed to buy)', ready: 'They agreed to buy / placed an order', svc: 'Products they buy *', budget: 'Order value', timeline: 'Delivery date', dm: 'Buyer (name / role)', req: 'Order details *', callOn: 'Agreed on' },
+  booking: { interested: 'Booking requests', qualified: 'Bookings', kpiQ: 'booked', confirm: '✓ Confirm booking', summary: '✓ Confirm booking', ready: 'They booked the service', svc: 'Service booked *', budget: 'Price', timeline: 'Booking date & time (YYYY-MM-DD HH:MM)', dm: 'Customer name', req: 'Booking notes *', callOn: 'Booked on' },
+};
+const T = () => { const t = TERMS[(S.state && S.state.mode) || 'consult'] || TERMS.consult; return { ...t, ready: t.ready.split('{brand}').join(BR().name) }; };
+
 /* ------------------------------------------------------------ routing */
 const PAGES = {
   dashboard: { title: 'Dashboard', ic: '◈', roles: ['owner', 'leader', 'linkedin'], render: pageDashboard, sec: 'Work' },
@@ -41,6 +49,7 @@ const PAGES = {
   replies: { title: 'Replies from client', ic: '↩', roles: ['owner', 'leader', 'linkedin'], render: pageReplies, sec: 'Work' },
   interested: { title: 'Interested leads', ic: '★', roles: ['owner', 'leader'], render: el => pageQualified(el, 'interested'), sec: 'Work' },
   qualified: { title: 'Qualified leads', ic: '✓', roles: ['owner', 'leader'], render: el => pageQualified(el, 'qualified'), sec: 'Work' },
+  approvals: { title: 'Pitch approvals', ic: '✔', roles: ['owner', 'leader'], render: pageApprovals, sec: 'Work' },
   leads: { title: 'All email leads', ic: '✉', roles: ['owner', 'leader'], render: pageLeads, sec: 'Work' },
   profiles: { title: 'Products & services', ic: '◆', roles: ['owner', 'leader'], render: pageProfiles, sec: 'Grow' },
   social: { title: 'Social media', ic: '✦', roles: ['owner', 'leader', 'linkedin'], render: pageSocial, sec: 'Grow' },
@@ -53,16 +62,20 @@ const PAGES = {
   bills: { title: 'Bills & payments', ic: '₹', roles: ['owner'], render: pageBills, sec: 'Manage' },
   connections: { title: 'Connections', ic: '⇄', roles: ['owner'], render: pageConnections, sec: 'Manage' },
   account: { title: 'My account', ic: '○', roles: ['owner', 'leader', 'linkedin'], render: pageAccount, hidden: true },
+  onboard: { title: 'Company questionnaire', ic: '?', roles: ['owner'], render: () => pageOnboard(true), hidden: true },
 };
 async function route() {
-  try { S.state = await api('/state'); } catch (e) { root().innerHTML = `<div class="center"><div class="authcard"><span class="word">Lead Agent</span><p class="notice err">Cannot reach the agent: ${esc(e.message)}</p></div></div>`; return; }
+  try { S.state = await api('/state'); } catch (e) { root().innerHTML = `<div class="center"><div class="authcard"><span class="word">LeadPilot AI</span><p class="notice err">Cannot reach the agent: ${esc(e.message)}</p></div></div>`; return; }
   S.me = S.state.user;
   const page = (location.hash.replace(/^#\/?/, '').split('?')[0]) || 'dashboard';
+  if (!S.state.onboarded) return S.state.isLocal ? pageOnboard() : pageNotReady();
   if (!S.state.configured || S.state.needsOwner) return S.state.isLocal ? pageSetup() : pageNotReady();
+  PAGES.interested.title = T().interested; PAGES.qualified.title = T().qualified;
   if (!S.me) return pageLogin();
   const p = PAGES[page];
   if (!p || !p.roles.includes(S.me.role)) { location.hash = '#/' + (S.me.role === 'linkedin' ? 'linkedin' : 'dashboard'); return; }
   // same page again (auto refresh, Refresh button): keep the layout and scroll position, no flash, no replayed animations
+  try { localStorage.setItem('aav_last_page', page); } catch (e) {} // reopen here next time
   const same = page === S.lastPage && $('#page') && $('.shell');
   S.lastPage = page;
   document.body.classList.toggle('refreshing', !!same);
@@ -73,6 +86,17 @@ async function route() {
   if (!same) countUp(); autoSeen(); drawBadges(); startNotify();
 }
 window.addEventListener('hashchange', route);
+// ---- business accounts: each has its own data, database and logins; switching opens that business's own app window
+document.addEventListener('click', e => { if (e.target && e.target.closest && e.target.closest('#wsSwitch')) { e.preventDefault(); switchBusiness(); } });
+async function switchBusiness() {
+  let d; try { d = await api('/workspaces'); } catch (e) { return toast(e.message, true); }
+  const m = modal('Switch business account', `<div class="sub" style="margin-bottom:10px">Each business has its <b>own</b> leads, database, Gmail, LinkedIn and logins. Nothing is shared. All of them keep working in the background.</div>
+    <div class="ilist">${d.list.map(w => `<div class="irow"><span class="dot ${w.current ? 'on' : ''}"></span><div style="flex:1"><div class="strong">${esc(w.name)}${w.current ? ' <span class="sub">(this one)</span>' : ''}</div><div class="sub">${w.created ? 'added ' + esc(w.created) + ' · ' : ''}address http://${esc(location.hostname)}:${esc(w.port)}</div></div>${w.current ? '' : `<button class="btn sm primary" data-wso="${esc(w.id)}" data-port="${esc(w.port)}">Open</button>`}</div>`).join('')}</div>
+    ${d.canAdd ? '<div class="field" style="margin-top:14px"><div class="k">+ Add a business account</div><div class="row2"><input type="text" id="wsName" placeholder="Business name, e.g. The Palm Story"><button class="btn" id="wsAdd">Add &amp; open</button></div><div class="sub" style="margin-top:6px">It opens in its own window and asks its own company questionnaire, database, Gmail and login. Your current business is not changed.</div></div>' : ''}`, '');
+  const open = (id, port) => { if (S.state.isLocal && d.desktop) return api('/workspaces/' + encodeURIComponent(id) + '/open', { method: 'POST', body: {} }).then(() => { toast('Opening it in its own window…'); closeLayer(); }); location.href = `${location.protocol}//${location.hostname}:${port}/`; };
+  $$('[data-wso]', m).forEach(b => b.onclick = () => busy(b, () => open(b.dataset.wso, b.dataset.port)));
+  if ($('#wsAdd', m)) $('#wsAdd', m).onclick = e => busy(e.currentTarget, async () => { const name = $('#wsName', m).value.trim(); if (!name) throw new Error('Type the business name.'); const r = await api('/workspaces', { method: 'POST', body: { name } }); toast(r.name + ' added'); await open(r.id, r.port); });
+}
 // the person is writing something (typed text not sent yet, or a box is open): never re-draw the page under them
 const typing = () => !!document.querySelector('#scrim') || $$('#page textarea, #page input[type=text], #page input[type=email]').some(t => t.matches(':focus') || (t.value.trim() && t.value !== t.defaultValue));
 // KPI numbers count up when a page opens (motion), e.g. 0 -> 1,284
@@ -91,9 +115,11 @@ function countUp() {
 // A red circle with the number of new items sits on the menu item (and tab) where they arrived; it clears when you open it.
 // Each new client reply or qualified lead plays a short "pop" and shows a Windows pop-up.
 const N = { data: null, seen: null, known: null, user: '', timer: null };
-const NSECS = ['gmail', 'linkedin', 'qualified', 'accepted', 'alarm'];
-const NLABEL = { gmail: 'New Gmail reply', linkedin: 'New LinkedIn reply', qualified: 'New interested lead (Hot / Warm)', accepted: 'Accepted on LinkedIn', alarm: '⚠ ALARM' };
-const NPAGE = { gmail: 'replies', linkedin: 'replies', qualified: 'interested', accepted: 'linkedin', alarm: 'dashboard' };
+const NSECS = ['gmail', 'linkedin', 'qualified', 'accepted', 'alarm', 'quality', 'full', 'hot'];
+// which kinds show a Windows pop-up (Settings → NOTIFY_POPUPS); the red badges still count everything new
+const NKIND = { hot: 'hot', quality: 'quality', full: 'full', qualified: 'interested', gmail: 'replies', linkedin: 'replies', accepted: 'linkedin', alarm: 'alarms' };
+const NLABEL = { gmail: 'New Gmail reply', linkedin: 'New LinkedIn reply', qualified: 'New interested lead (Hot / Warm)', accepted: 'Accepted on LinkedIn', alarm: '⚠ ALARM', quality: '★ New best-fit lead', full: '✉ Inboxes full for today', hot: '🔥 Ready to buy' };
+const NPAGE = { gmail: 'replies', linkedin: 'replies', qualified: 'interested', accepted: 'linkedin', alarm: 'dashboard', quality: 'leads', full: 'dashboard', hot: 'interested' };
 const seenKey = () => 'aav_seen_' + ((S.me && (S.me.username || S.me.name)) || '');
 const store_ = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 const unseen = sec => (N.data && N.data[sec] || []).filter(x => !(N.seen && (N.seen[sec] || []).includes(x.id)));
@@ -119,7 +145,7 @@ function drawBadges() {
   badgeOn($('.head .seg button[data-s="gmail"]'), g); badgeOn($('.head .seg button[data-s="linkedin"]'), l);
   badgeOn($('#menuBtn'), g + l + q + a + al);
   const total = g + l + q + a + al;
-  document.title = (total ? `(${total}) ` : '') + BR().name + ' Lead Agent';
+  document.title = (total ? `(${total}) ` : '') + 'LeadPilot AI · ' + BR().name;
   if (window.aavDesktop) window.aavDesktop.badge(total);
 }
 let actx = null;
@@ -147,7 +173,7 @@ function siren() {
 }
 function popup(items) {
   const one = items.length === 1, x = items[0];
-  const title = one ? `${NLABEL[x.sec]}: ${x.who || ''}` : `${items.length} new: ` + NSECS.map(s => [s, items.filter(i => i.sec === s).length]).filter(a => a[1]).map(([s, n]) => `${n} ${s === 'qualified' ? 'interested' : s === 'gmail' ? 'Gmail' : s === 'accepted' ? 'accepted on LinkedIn' : s === 'alarm' ? 'ALARM' : 'LinkedIn'}`).join(', ');
+  const title = one ? `${NLABEL[x.sec]}: ${x.who || ''}` : `${items.length} new: ` + NSECS.map(s => [s, items.filter(i => i.sec === s).length]).filter(a => a[1]).map(([s, n]) => `${n} ${s === 'qualified' ? 'interested' : s === 'gmail' ? 'Gmail' : s === 'accepted' ? 'accepted on LinkedIn' : s === 'alarm' ? 'ALARM' : s === 'quality' ? 'best-fit lead(s)' : s === 'hot' ? 'ready to buy' : s === 'full' ? 'inboxes full' : 'LinkedIn'}`).join(', ');
   const body = one ? x.text || '' : items.slice(0, 3).map(i => `${i.who}: ${i.text}`).join('\n');
   const page = NPAGE[x.sec];
   if (window.aavDesktop) return window.aavDesktop.notify({ title, body, page, src: x.sec });
@@ -164,8 +190,9 @@ async function pollNotify() {
   const fresh = [];
   if (N.known) for (const s of NSECS) for (const x of d[s] || []) if (!N.known[s].has(x.id) && !(N.seen[s] || []).includes(x.id)) fresh.push({ sec: s, ...x });
   N.known = {}; NSECS.forEach(s => N.known[s] = new Set((d[s] || []).map(x => x.id)));
+  const want = new Set(d.popups || ['quality', 'full']), show = fresh.filter(f => want.has(NKIND[f.sec]));
+  if (show.length) { if (show.some(f => f.sec === 'alarm' || f.sec === 'hot')) siren(); else pop(); popup(show); }
   if (fresh.length) {
-    if (fresh.some(f => f.sec === 'alarm')) siren(); else pop(); popup(fresh);
     // refresh the page you are on if the new item belongs there and you are not typing
     const page = (location.hash.replace(/^#\/?/, '').split('?')[0]) || 'dashboard';
     if (fresh.some(f => NPAGE[f.sec] === page) && !typing()) { route(); return; }
@@ -179,39 +206,225 @@ function startNotify() {
 }
 window.addEventListener('focus', () => { autoSeen(); drawBadges(); });
 document.addEventListener('visibilitychange', () => { autoSeen(); drawBadges(); });
-if (window.aavDesktop && window.aavDesktop.onOpen) window.aavDesktop.onOpen(o => { if (o.page === 'replies' && o.src) sessionStorage.setItem('rp_src', o.src); if (location.hash === '#/' + o.page) route(); else location.hash = '#/' + o.page; });
+if (window.aavDesktop && window.aavDesktop.onOpen) window.aavDesktop.onOpen(o => { if (o.page === 'replies' && o.src) sessionStorage.setItem('rp_src', o.src); if (o.page === 'leads') { try { sessionStorage.setItem('leads_view', 'quality'); } catch (e) {} } if (location.hash === '#/' + o.page) route(); else location.hash = '#/' + o.page; });
 
+// ---- v2 layout: slim icon rail (labels on hover) + top bar (search, notifications, switch business, pitch now, profile)
+const SVG = d => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICONS = {
+  dashboard: SVG('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
+  linkedin: SVG('<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 10v7M8 7v.01M12 17v-4a2 2 0 0 1 4 0v4M12 10v7"/>'),
+  calls: SVG('<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>'),
+  replies: SVG('<path d="M4 4h16v12H7l-3 3z"/><path d="M8 9h8M8 12h5"/>'),
+  interested: SVG('<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'),
+  qualified: SVG('<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.5L16 9.5"/>'),
+  approvals: SVG('<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>'),
+  leads: SVG('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>'),
+  profiles: SVG('<path d="M20 7l-8-4-8 4 8 4z"/><path d="M4 7v10l8 4 8-4V7"/>'),
+  social: SVG('<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.5M8.2 13.2l7.6 4.5"/>'),
+  import: SVG('<path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>'),
+  templates: SVG('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
+  settings: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>'),
+  activity: SVG('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
+  team: SVG('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17.5" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 5.5 4.8"/>'),
+  usage: SVG('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+  bills: SVG('<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>'),
+  connections: SVG('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
+  bell: SVG('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
+  search: SVG('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
+  swap: SVG('<path d="M7 7h13l-4-4M17 17H4l4 4"/>'),
+  bolt: SVG('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'),
+};
 function shell(active) {
   let nav = '', sec = '';
   for (const [id, p] of Object.entries(PAGES)) {
     if (p.hidden || !p.roles.includes(S.me.role)) continue;
-    if (p.sec !== sec) { sec = p.sec; nav += `<div class="sec">${sec}</div>`; }
-    nav += `<a href="#/${id}" class="${id === active ? 'on' : ''}"><span class="ic">${p.ic}</span>${p.title}</a>`;
+    if (p.sec !== sec) { if (sec) nav += '<div class="rdiv"></div>'; sec = p.sec; nav += `<div class="sec">${sec}</div>`; }
+    nav += `<a href="#/${id}" class="${id === active ? 'on' : ''}" title="${esc(p.title)}"><span class="ic">${ICONS[id] || p.ic}</span><span class="lbl">${p.title}</span></a>`;
   }
-  root().innerHTML = `<div class="shell">
-    <aside class="side" id="side"><div class="brand">${brandMark('mark')}${brandWord()}${BR().tagline ? `<span class="tagline">${esc(BR().tagline)}</span>` : ''}<small>Lead Agent</small></div>
+  const P = PAGES[active] || {}, canPitch = S.me.role === 'owner', canSearch = ['owner', 'leader'].includes(S.me.role);
+  root().innerHTML = `<div class="shell v2">
+    <aside class="side rail" id="side"><a class="rbrand" href="#/dashboard" title="${esc(BR().name)}">${brandMark('mark')}<span class="lbl">${brandWord()}<small class="rprod">LeadPilot AI</small></span></a>
       <nav class="nav">${nav}</nav>
-      <div class="me"><div class="avatar">${esc((S.me.name || '?')[0].toUpperCase())}</div><div class="who"><b>${esc(S.me.name)}</b><span>${ROLE_NAME[S.me.role]}</span></div>
-      <a class="btn sm ghost" href="#/account" title="My account">⋯</a></div>
     </aside>
-    <main class="main"><button class="btn sm menu-btn" id="menuBtn" style="margin-bottom:10px">☰ Menu</button><div id="page"><div class="empty"><span class="spin"></span></div></div></main></div>`;
-  $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
+    <div class="work">
+      <header class="topbar">
+        <button class="tbtn menu-btn" id="menuOpen" aria-label="Menu">☰</button>
+        <div class="crumb"><span>${esc(P.sec || '')}</span><b>${esc(P.title || '')}</b></div>
+        ${canSearch ? `<label class="gsearch">${ICONS.search}<input type="search" id="gq" placeholder="Search leads by name, email, city…" aria-label="Search leads"></label>` : '<div style="flex:1"></div>'}
+        <button class="tbtn" id="wsSwitch" title="Switch business">${ICONS.swap}</button>
+        <button class="tbtn bell" id="menuBtn" title="Notifications">${ICONS.bell}</button>
+        ${canPitch ? `<button class="btn primary sm" id="topPitch">${ICONS.bolt} Pitch now</button>` : ''}
+        <div class="who2"><button class="avatar" id="meBtn" title="${esc(S.me.name)}">${esc((S.me.name || '?')[0].toUpperCase())}</button>
+          <div class="menu hidden" id="meMenu"><div class="mh"><b>${esc(S.me.name)}</b><span>${ROLE_NAME[S.me.role]}</span></div><a href="#/account">My account</a>${S.me.role === 'owner' ? '<a href="#/settings">Settings</a><a href="#/connections">Connections</a>' : ''}<button id="meOut">Log out</button></div></div>
+      </header>
+      <main class="main"><div id="page"><div class="empty"><span class="spin"></span></div></div></main>
+    </div></div>`;
+  $('#menuOpen').onclick = () => $('#side').classList.toggle('open');
+  $('#meBtn').onclick = e => { e.stopPropagation(); $('#meMenu').classList.toggle('hidden'); $('#bellMenu') && $('#bellMenu').remove(); };
+  $('#meOut').onclick = async () => { await api('/logout', { method: 'POST' }).catch(() => {}); S.me = null; location.hash = '#/login'; route(); };
+  if ($('#gq')) $('#gq').onkeydown = e => { if (e.key === 'Enter' && e.target.value.trim()) { S.globalQ = e.target.value.trim(); try { sessionStorage.setItem('leads_view', 'all'); sessionStorage.setItem('leads_stage', ''); } catch (er) {} if (location.hash === '#/leads') route(); else location.hash = '#/leads'; } };
+  $('#menuBtn').onclick = e => { e.stopPropagation(); bellMenu(); };
+  if ($('#topPitch')) $('#topPitch').onclick = e => { if (!confirm('Pitch everyone waiting now?\n\n• Email: imported leads first, then all waiting leads and follow-ups\n• LinkedIn: connection requests + prepared messages\n• WhatsApp: approved template (if connected)\n\nAll within the safe daily limits.')) return; busy(e.currentTarget, async () => { const r = await api('/pitch/all', { method: 'POST', body: {} }); modal('Pitching everything', `<div class="msg" style="white-space:pre-wrap">${esc(r.text)}</div>`, '<a class="btn primary" href="#/activity" onclick="closeLayer()">See progress</a>'); }); };
+}
+document.addEventListener('click', () => { const m = $('#meMenu'); if (m) m.classList.add('hidden'); const b = $('#bellMenu'); if (b) b.remove(); });
+// the bell: everything new in one list, click an item to open its page
+function bellMenu() {
+  if ($('#bellMenu')) return $('#bellMenu').remove();
+  const items = NSECS.flatMap(sec => unseen(sec).map(x => ({ sec, ...x }))).slice(0, 25);
+  const box = document.createElement('div'); box.id = 'bellMenu'; box.className = 'menu bellmenu';
+  box.innerHTML = `<div class="mh"><b>Notifications</b><span>${items.length ? items.length + ' new' : 'All caught up'}</span></div>` + (items.length ? items.map((x, i) => `<a href="#/${NPAGE[x.sec]}" data-bi="${i}"><b>${esc(NLABEL[x.sec] || x.sec)}${x.who ? ': ' + esc(x.who) : ''}</b><span>${esc(String(x.text || '').slice(0, 110))}</span></a>`).join('') : '<div class="sub" style="padding:14px">Nothing new. New replies, best-fit leads and alerts appear here.</div>');
+  box.onclick = e => e.stopPropagation();
+  $$('[data-bi]', box).forEach(a => a.onclick = () => { const x = items[+a.dataset.bi]; if (x.sec === 'gmail' || x.sec === 'linkedin') sessionStorage.setItem('rp_src', x.sec); box.remove(); });
+  $('.topbar').appendChild(box);
+}
+// download a lead list (Excel or CSV) from the server; ids = only the rows shown on the page
+async function downloadLeads(list, ids, format = 'xlsx') {
+  const res = await fetch('/api/leads/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ list, ids, format }) });
+  if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || 'Download failed.'); }
+  const m = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || ''), name = m ? decodeURIComponent(m[1]) : 'leads.' + format;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob()); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  toast('Downloaded ' + name);
+}
+// a "Download" button with a small menu: this list (Excel / CSV), or every list in one Excel file
+function dlBar(list, ids, label = 'this list') {
+  const w = document.createElement('div'); w.className = 'dlbar';
+  w.innerHTML = `<button class="btn ghost" data-dl="xlsx" title="Excel file of ${esc(label)}${ids ? ' (the rows shown here)' : ''}">⬇ Download Excel</button><button class="btn ghost" data-dl="csv" title="CSV file of ${esc(label)}${ids ? ' (the rows shown here)' : ''}">CSV</button>${S.me && S.me.role !== 'linkedin' ? '<button class="btn ghost" data-dl="all" title="One Excel file with every list: email leads, interested & qualified, LinkedIn and replies">⬇ All leads</button>' : ''}`;
+  w.querySelectorAll('[data-dl]').forEach(bt => bt.onclick = () => busy(bt, () => bt.dataset.dl === 'all' ? downloadLeads('all') : downloadLeads(list, ids, bt.dataset.dl)));
+  const h = document.querySelector('#page .head h1'); if (h) h.after(w);
+  return w;
 }
 function head(title, sub, actions = '') { return `<div class="head"><h1>${title}</h1>${actions}${sub ? `<div class="sub">${sub}</div>` : ''}</div>`; }
 
 /* ------------------------------------------------------------ setup wizard */
+// ------------------------------------------------------------ company questionnaire (first thing on the main PC, before login)
+// 8 steps: industry, business, what you sell, leads wanted, qualification rules, sources & pitching, AI questions, setup.
+const OB_INDUSTRIES = ['Digital Marketing Agency', 'IT Services & Software Development', 'Real Estate', 'Manufacturing', 'Wholesale & Retail', 'Education & Training', 'Healthcare', 'E-commerce', 'Consulting', 'Finance & Accounting', 'Construction', 'Logistics', 'Recruitment & HR', 'Hospitality', 'Food & Beverage', 'Beauty & Wellness', 'Automotive', 'Agriculture', 'Legal Services', 'Travel & Tourism', 'Events & Weddings', 'Packaging', 'Textiles & Apparel', 'Interior Design', 'Solar & Energy', 'Printing', 'Security Services', 'Cleaning Services', 'Fitness', 'Insurance'];
+const OB_TITLES = ['Founder', 'CEO', 'Managing Director', 'Business Owner', 'Marketing Manager', 'HR Manager', 'Sales Manager', 'Purchase Manager', 'Operations Manager', 'Procurement Head', 'Admin Manager', 'Principal / Director'];
+async function pageOnboard(again) {
+  let d; try { d = await api('/onboard'); } catch (e) { root().innerHTML = `<div class="center"><div class="authcard"><p class="notice err">${esc(e.message)}</p></div></div>`; return; }
+  const A = { offerType: 'product', market: 'B2B', size: 'any', leadsPerDay: '200', channels: ['Email', 'LinkedIn', 'WhatsApp'], titles: 'Founder, CEO, Owner, Managing Director', rules: { email: true, website: true }, onlyQualified: 'no', sources: ['maps', 'websearch', 'website', 'linkedin'], pitchMode: 'approve', language: 'auto', tone: 'Warm & friendly', format: 'short', fu1: '3', fu2: '7', maxFollowups: '2', ...d.answers };
+  if (!A.rules || typeof A.rules !== 'object') A.rules = { email: true, website: true };
+  let follow = [], plan = null, step = 1; const orig = { ...A };
+  // another company than the one already set up: start the answers fresh
+  const freshIfNew = () => { if (orig.company && A.company && A.company.trim().toLowerCase() !== String(orig.company).trim().toLowerCase() && !A._fresh) { for (const k of ['about', 'tagline', 'sells', 'details', 'priceRange', 'howBuy', 'ideal', 'industries', 'locations', 'bookingLink', 'base', 'website', 'bizEmail', 'bizPhone', 'bizLinkedin', 'bizInstagram', 'bizFacebook']) if (A[k] === orig[k]) A[k] = ''; A._fresh = true; } };
+  const STEPS = ['Industry', 'Your business', 'What you sell', 'Leads you want', 'Qualified leads', 'Sources & pitching', 'More questions', 'Your setup'];
+  const field = (k, label, ph = '', type = 'text', req = false) => `<label class="f"><span>${label}${req ? ' *' : ''}</span>${type === 'textarea' ? `<textarea data-a="${k}" rows="3" placeholder="${esc(ph)}">${esc(A[k] || '')}</textarea>` : `<input type="${type}" data-a="${k}" value="${esc(A[k] || '')}" placeholder="${esc(ph)}">`}</label>`;
+  const choice = (k, opts) => `<div class="choices">${opts.map(([v, l, sub]) => `<button type="button" class="choice ${String(A[k]) === v ? 'on' : ''}" data-c="${k}" data-v="${v}"><b>${l}</b>${sub ? `<span>${sub}</span>` : ''}</button>`).join('')}</div>`;
+  const checks = (k, opts) => `<div class="acts">${opts.map(([v, l]) => `<label class="chk"><input type="checkbox" data-arr="${k}" value="${v}" ${(A[k] || []).includes(v) ? 'checked' : ''}> ${l}</label>`).join('')}</div>`;
+  const read = () => {
+    $$('[data-a]').forEach(i => A[i.dataset.a] = i.value.trim());
+    const arr = {}; $$('[data-arr]').forEach(c => { arr[c.dataset.arr] = arr[c.dataset.arr] || []; if (c.checked) arr[c.dataset.arr].push(c.value); }); Object.assign(A, arr);
+    $$('[data-rule]').forEach(c => A.rules[c.dataset.rule] = c.type === 'checkbox' ? c.checked : Number(c.value) || 0);
+    if ($('#obTitles')) A.titles = $$('#obTitles .tchip.on').map(b => b.dataset.t).concat(($('#obTitleX').value || '').split(',').map(x => x.trim()).filter(Boolean)).join(', ');
+    $$('[data-fq]').forEach((i, n) => { if (follow[n]) follow[n].a = i.value.trim(); });
+  };
+  const body = () => {
+    if (step === 1) return `<h2>Which type of business are you using this app for?</h2><div class="sub" style="margin-bottom:10px">Pick one, search, or type your own: any business works.</div>
+      <input type="search" id="obIndQ" placeholder="Search or type your industry…" value="${esc(A.industry || '')}">
+      <div class="indlist">${OB_INDUSTRIES.map(n => `<button type="button" class="tchip ${A.industry === n ? 'on' : ''}" data-ind="${esc(n)}">${esc(n)}</button>`).join('')}<button type="button" class="tchip" data-ind="__other">+ Other: use what I typed</button></div>`;
+    if (step === 2) return `<h2>Your business</h2>
+      <div class="row2">${field('company', 'Business name', 'e.g. GreenCup Packaging', 'text', true)}<label class="f"><span>Business website</span><div style="display:flex;gap:6px"><input type="text" data-a="website" value="${esc(A.website || '')}" placeholder="e.g. greencup.in"><button type="button" class="btn sm" id="obAnalyze">✨ Analyze my website</button></div></label></div>
+      <div id="obAz"></div>
+      ${field('about', 'What does your business do?', 'e.g. We manufacture eco-friendly paper cups and food boxes', 'textarea', true)}
+      <div class="row2">${field('base', 'Business location', 'e.g. Coimbatore, Tamil Nadu, India', 'text', true)}${field('bizEmail', 'Business email', 'e.g. sales@greencup.in', 'email')}${field('bizPhone', 'Business phone', 'e.g. +91 90000 00000')}${field('tagline', 'Tagline (optional)', 'e.g. Sip responsibly')}${field('senderName', 'Your name (signs the emails)', 'e.g. Priya')}${field('senderTitle', 'Your title', 'e.g. Sales Manager')}
+      ${field('bizLinkedin', 'Company LinkedIn (optional)', 'linkedin.com/company/…')}${field('bizInstagram', 'Instagram (optional)', 'instagram.com/…')}${field('bizFacebook', 'Facebook page (optional)', 'facebook.com/…')}
+      <label class="f"><span>Brochure / company profile PDF (optional)</span><input type="file" id="obPdf" accept="application/pdf,image/png,image/jpeg,text/plain"><small>The AI reads it and adds your products and facts.</small></label></div>`;
+    if (step === 3) return `<h2>What do you sell?</h2>${choice('offerType', [['product', 'Products', 'goods you sell or supply'], ['service', 'Services', 'work customers book or hire'], ['both', 'Both', 'products and services']])}
+      ${choice('market', [['B2B', 'To businesses', 'B2B'], ['B2C', 'To people', 'B2C'], ['both', 'Both', '']])}
+      ${field('sells', A.offerType === 'service' ? 'Your services' : 'Your products / services', A.offerType === 'service' ? 'e.g. home cleaning, deep cleaning, pest control' : 'e.g. paper cups, food boxes, custom printed cups', 'textarea', true)}
+      <div class="row2">${field('priceRange', 'Price range', 'e.g. Rs 2-6 per cup, or Rs 1,500 per visit')}${field('howBuy', 'How do customers buy?', A.offerType === 'service' ? 'e.g. book a slot online / call / WhatsApp' : 'e.g. bulk order on quote / online shop / distributor')}</div>
+      ${field('details', 'What makes you better? (only true facts)', 'e.g. food-safe, custom print from 1,000 cups, delivery in 3 days', 'textarea')}
+      ${A.offerType !== 'product' ? field('bookingLink', 'Booking link (optional)', 'e.g. calendly.com/yourname or your booking page') : ''}`;
+    if (step === 4) { const tl = String(A.titles || '').split(',').map(x => x.trim()).filter(Boolean); return `<h2>What type of leads are you looking for?</h2>
+      ${field('ideal', 'Target customer profile', A.market === 'B2C' ? 'e.g. families in apartments, new home owners' : 'e.g. cafes, bakeries and cloud kitchens', 'textarea', true)}
+      ${field('industries', 'Target industries / business types (optional, the AI suggests them)', 'e.g. cafe, bakery, restaurant, catering', 'textarea')}
+      <div class="f"><span>Decision-makers to reach</span><div id="obTitles" class="indlist">${[...new Set([...OB_TITLES, ...tl])].map(t => `<button type="button" class="tchip ${tl.map(x => x.toLowerCase()).includes(t.toLowerCase()) ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div><input type="text" id="obTitleX" placeholder="Add other job titles, comma separated"></div>
+      ${field('locations', 'Target countries / cities', 'e.g. India: Chennai, Bangalore; UAE: Dubai', 'textarea', true)}
+      <div class="row2"><label class="f"><span>Target company size</span><select data-a="size">${['any', 'small (1-10 people)', 'medium (10-200)', 'large (200+)'].map(o => `<option ${A.size === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>${field('leadsPerDay', 'Leads needed per day', '200', 'number')}</div>
+      ${A.market === 'B2C' ? '<div class="notice" style="margin-top:10px">For people (B2C), the app finds the businesses and places that reach your buyers (e.g. apartments, gyms, schools, shops); it does not collect private people\'s details.</div>' : ''}`; }
+    if (step === 5) { const R = A.rules; const rc = (k, l) => `<label class="chk"><input type="checkbox" data-rule="${k}" ${R[k] ? 'checked' : ''}> ${l}</label>`;
+      return `<h2>What makes a lead valuable for your business?</h2><div class="sub" style="margin-bottom:10px">Leads are sorted into <b>Raw → Verified → Qualified → High-priority</b>, or <b>Rejected</b>. A lead is <b>Qualified</b> when it meets every rule you tick.</div>
+      <div class="rules">${rc('email', 'Must have a valid business email')}${rc('website', 'Must have a website')}${rc('phone', 'Must have a phone number')}${rc('industry', 'Must be in one of my target industries')}${rc('location', 'Must be in one of my target cities')}${rc('decisionMaker', 'Must have a decision-maker\'s name')}${rc('active', 'Must be actively operating (ratings / reviews)')}</div>
+      <label class="f" style="max-width:320px"><span>Minimum AI fit score (0 = any, 1-10)</span><input type="number" min="0" max="10" data-rule="minFit" value="${esc(R.minFit || 0)}"></label>
+      ${choice('onlyQualified', [['yes', 'Pitch only Qualified leads', 'safest, fewer but better'], ['no', 'Pitch every lead with a working email', 'more volume']])}`; }
+    if (step === 6) return `<h2>How should the app find and pitch your leads?</h2>
+      <div class="f"><span>Find leads from (public, legal sources only)</span>${checks('sources', [['maps', 'Business directories & maps'], ['websearch', 'Search engines'], ['website', 'Research on company websites'], ['linkedin', 'LinkedIn (public profiles)']])}</div>
+      <div class="f"><span>Reach them by</span>${checks('channels', [['Email', 'Email'], ['LinkedIn', 'LinkedIn'], ['WhatsApp', 'WhatsApp'], ['Social media', 'Social media']])}</div>
+      <div class="f"><span>Automatic pitching</span>${choice('pitchMode', [['approve', 'Send after my approval', 'the AI writes, you approve (recommended)'], ['auto', 'Send automatically', 'within safe daily limits'], ['draft', 'Save as Gmail drafts', 'you send them from Gmail'], ['generate', 'Only write the pitches', 'nothing is sent']])}</div>
+      <div class="row2"><label class="f"><span>Language</span><input type="text" data-a="language" value="${esc(A.language)}" placeholder="auto = the lead's language"></label>
+      <label class="f"><span>Tone</span><select data-a="tone">${['Warm & friendly', 'Formal & professional', 'Short & direct', 'Consultative expert'].map(o => `<option ${A.tone === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+      <label class="f"><span>Pitch format</span><select data-a="format">${[['short', 'Short (70-110 words)'], ['detailed', 'Detailed (120-180 words)'], ['problem', 'Problem → solution → next step'], ['question', 'Opens with a question']].map(([v, l]) => `<option value="${v}" ${A.format === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="f"><span>Follow-ups (maximum)</span><select data-a="maxFollowups">${[['0', 'No follow-ups'], ['1', '1 follow-up'], ['2', '2 follow-ups']].map(([v, l]) => `<option value="${v}" ${String(A.maxFollowups) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${field('fu1', 'Follow-up 1 after (days)', '3', 'number')}${field('fu2', 'Follow-up 2 after (days)', '7', 'number')}</div>
+      <div class="sub">Replies are read and answered by the AI, and follow-up reminders appear on Interested leads. Nobody is messaged without your settings allowing it; "Do not contact" is always respected.</div>`;
+    if (step === 7) return `<h2>A few more questions about ${esc(A.company)}</h2><div class="sub" style="margin-bottom:12px">${follow.ai ? 'Written by the AI for your business.' : 'These help the AI find the right customers and pitch them well.'} Answer what you can.</div>
+      ${follow.map((x, n) => `<label class="f"><span>${esc(x.q)}</span><input type="text" data-fq="${n}" value="${esc(x.a || '')}" placeholder="${esc(x.hint || '')}"></label>`).join('')}`;
+    const p = plan;
+    return `<h2>Your setup</h2><div class="sub" style="margin-bottom:12px">Built from your answers. Change anything, then save.</div>
+      <div class="f"><span>Dashboard</span>${choice('_mode', [['sales', 'Sales', 'hot buyers, deals won, order value'], ['booking', 'Bookings', 'booking requests, upcoming bookings'], ['consult', 'Leads & calls', 'interested, qualified clients']])}</div>
+      <label class="f"><span>What you sell</span><input type="text" data-p="what_we_sell" value="${esc(p.what_we_sell)}"></label>
+      <label class="f"><span>Key facts the AI may use</span><textarea data-p="details" rows="2">${esc(p.details)}</textarea></label>
+      <label class="f"><span>Ideal customer</span><input type="text" data-p="ideal_customer" value="${esc(p.ideal_customer)}"></label>
+      <label class="f"><span>Businesses the app will find *</span><textarea data-p="industries" rows="2">${esc(p.industries)}</textarea></label>
+      <label class="f"><span>Places *</span><textarea data-p="cities" rows="2">${esc(p.cities)}</textarea></label>
+      <div class="row2"><label class="f"><span>Next step offered in every pitch</span><input type="text" data-p="cta" value="${esc(p.cta)}"></label><label class="f"><span>New leads per day</span><input type="number" data-p="leads_per_day" value="${esc(p.leads_per_day)}"></label></div>
+      <div class="sub">Decision-makers: ${esc(A.titles)} · Pitching: ${esc({ approve: 'after your approval', auto: 'automatic', draft: 'Gmail drafts', generate: 'written only' }[A.pitchMode] || A.pitchMode)} · ${A.onlyQualified === 'yes' ? 'Qualified leads only' : 'every lead with a working email'} · up to ${esc(A.maxFollowups)} follow-up(s)</div>
+      ${p.notes ? `<div class="notice" style="margin-top:8px">💡 ${esc(p.notes)}</div>` : ''}`;
+  };
+  const draw = () => {
+    A._mode = A._mode || (plan && plan.app_mode);
+    root().innerHTML = `<div class="center onboard"><div class="authcard wide"><div class="halo">${brandMark('')}</div><span class="word plain">${esc(A.company || 'Welcome')}</span>
+      <div class="steps">${STEPS.map((n, i) => `<span class="${i + 1 === step ? 'on' : i + 1 < step ? 'done' : ''}">${i + 1}. ${n}</span>`).join('')}</div>
+      <div class="obody">${body()}</div><div id="obMsg"></div>
+      <div class="acts" style="justify-content:space-between;margin-top:14px">${step > 1 ? '<button class="btn" id="obBack">← Back</button>' : (again ? '<a class="btn ghost" href="#/settings">Cancel</a>' : '<span></span>')}<button class="btn primary" id="obNext">${step === STEPS.length ? (again ? 'Save' : 'Save and continue →') : 'Next →'}</button></div></div></div>`;
+    $$('[data-c]').forEach(b => b.onclick = () => { read(); A[b.dataset.c] = b.dataset.v; draw(); });
+    $$('[data-ind]').forEach(b => b.onclick = () => { A.industry = b.dataset.ind === '__other' ? ($('#obIndQ').value.trim() || A.industry) : b.dataset.ind; draw(); });
+    if ($('#obIndQ')) $('#obIndQ').oninput = e => { const q = e.target.value.toLowerCase(); A.industry = e.target.value.trim(); $$('[data-ind]').forEach(b => b.style.display = b.dataset.ind === '__other' || b.dataset.ind.toLowerCase().includes(q) ? '' : 'none'); };
+    $$('#obTitles .tchip').forEach(b => b.onclick = () => b.classList.toggle('on'));
+    if ($('#obAnalyze')) $('#obAnalyze').onclick = e => busy(e.currentTarget, async () => { read(); $('#obAz').innerHTML = '<div class="sub"><span class="spin"></span> Reading your website…</div>';
+      try { const x = await api('/onboard/analyze', { method: 'POST', body: { url: A.website } }); let n = 0; for (const [k, v] of Object.entries(x)) if (v && (!A[k] || k === 'website')) { A[k] = v; n++; } if (x.offerType) A.offerType = x.offerType; draw(); $('#obAz').innerHTML = `<div class="notice ok">Filled ${n} answer(s) from your website. Please check them${x.industry ? ' (industry: ' + esc(x.industry) + ')' : ''}.</div>`; }
+      catch (err) { $('#obAz').innerHTML = `<div class="notice err">${esc(err.message)}</div>`; } });
+    if ($('#obPdf')) $('#obPdf').onchange = e => { const f = e.target.files[0]; if (!f) return; if (f.size > 10e6) return toast('Use a file under 10 MB', true); read(); const rd = new FileReader(); rd.onload = async () => { $('#obAz').innerHTML = '<div class="sub"><span class="spin"></span> Reading your brochure…</div>'; try { const x = await api('/onboard/brochure', { method: 'POST', body: { base64: String(rd.result).split(',')[1], mime: f.type || 'application/pdf' } }); for (const k of ['sells', 'details', 'ideal']) if (x[k]) A[k] = A[k] ? A[k] + '; ' + x[k] : x[k]; $('#obAz').innerHTML = '<div class="notice ok">Brochure read: products and facts added (see the next steps).</div>'; } catch (err) { $('#obAz').innerHTML = `<div class="notice err">${esc(err.message)}</div>`; } }; rd.readAsDataURL(f); };
+    if ($('#obBack')) $('#obBack').onclick = () => { read(); step--; draw(); };
+    $('#obNext').onclick = e => busy(e.currentTarget, async () => {
+      read(); $('#obMsg').innerHTML = '';
+      try {
+        if (step === 1 && !A.industry) throw new Error('Pick your industry or type your own.');
+        if (step === 2) { const before = A.about; freshIfNew(); if (A.about !== before) { draw(); throw new Error('A new company: the earlier answers were cleared. Tell us what this business does.'); } if (!A.company || !A.about || !A.base) throw new Error('Fill in the business name, what it does and where it is.'); }
+        if (step === 3 && !A.sells) throw new Error('Say what you sell.');
+        if (step === 4 && (!A.ideal || !A.locations)) throw new Error('Say who your customers are and where to find them.');
+        if (step === 6) { if (!(A.sources || []).length) throw new Error('Pick at least one place to find leads.'); const r = await api('/onboard/questions', { method: 'POST', body: { answers: A } }); follow = r.questions.map(q => ({ ...q, a: (follow.find(f => f.q === q.q) || {}).a || '' })); follow.ai = r.ai; }
+        if (step === 7) { plan = await api('/onboard/plan', { method: 'POST', body: { answers: A, followUp: follow.map(f => ({ q: f.q, a: f.a })) } }); A._mode = plan.app_mode; }
+        if (step === STEPS.length) {
+          $$('[data-p]').forEach(i => plan[i.dataset.p] = i.value.trim()); plan.app_mode = A._mode || plan.app_mode;
+          await api('/onboard/finish', { method: 'POST', body: { answers: A, followUp: follow.map(f => ({ q: f.q, a: f.a })), plan } });
+          toast('Saved. The app is set up for ' + A.company); location.hash = again ? '#/dashboard' : ''; route(); return;
+        }
+        step++; draw();
+      } catch (err) { $('#obMsg').innerHTML = `<div class="notice err" style="margin-top:10px">${esc(err.message)}</div>`; }
+    });
+  };
+  draw();
+}
 async function pageSetup() {
   let conn = {}; try { conn = await api('/connections'); } catch (e) {}
+  conn.setupStore = sessionStorage.getItem('aav_store') || (conn.storage === 'supabase' ? 'supabase' : (conn.sheetUrl ? 'sheet' : 'supabase'));
   const st = S.state;
   let step = st.configured ? 5 : (Number(sessionStorage.getItem('aav_step')) || 1);
   const done = { 1: conn.storage === 'supabase' ? !!conn.supabaseUrl && !!conn.supabaseKey : !!conn.serviceAccountEmail && !!conn.sheetUrl, 2: !!conn.gmailUser && !!conn.gmailAppPassword, 3: !!(conn.openaiKey || conn.geminiKey), 4: true };
-  const names = ['Google Sheet', 'Gmail', 'Free AI (Gemini)', 'Lead finding', 'Owner account'];
+  const names = ['Database', 'Gmail', 'Free AI (Gemini)', 'Lead finding', 'Owner account'];
   const go = n => { sessionStorage.setItem('aav_step', n); pageSetup(); };
   const body = {
-    1: `<h2>1. Connect your Google Sheet</h2>
+    1: conn.setupStore === 'supabase' || (conn.storage === 'supabase') ? `<h2>1. Your database: Supabase</h2>
+      <div class="seg" style="margin-bottom:12px"><button class="on">Supabase (recommended)</button><button id="useSheet">Google Sheet</button></div>
+      <div class="how">This business gets its <b>own</b> free database. One-time setup, about 5 minutes:<ol><li>Sign in at <b>supabase.com</b> → <b>New project</b> (name it after this business; save the database password somewhere safe).</li><li>Open <b>SQL Editor</b> → New query → paste the setup SQL below → <b>Run</b>.</li><li><b>Project Settings → Data API</b>: copy the <b>Project URL</b>. <b>Project Settings → API Keys</b>: copy the <b>secret key</b> (sb_secret_…). Paste both below.</li></ol></div>
+      <label class="f"><span>Setup SQL <button class="copy" data-c="${esc(conn.supabaseSql || '')}">Copy</button></span><textarea rows="4" readonly>${esc(conn.supabaseSql || '')}</textarea></label>
+      <div class="row2"><label class="f"><span>Supabase Project URL</span><input type="url" id="supabaseUrl" value="${esc(conn.supabaseUrl || '')}" placeholder="https://abcdefgh.supabase.co"></label><label class="f"><span>Supabase secret key</span><input type="password" id="supabaseKey" value="${esc(conn.supabaseKey || '')}" placeholder="sb_secret_…" autocomplete="off"></label></div>`
+    : `<h2>1. Connect your Google Sheet</h2><div class="seg" style="margin-bottom:12px"><button id="useSupa">Supabase (recommended)</button><button class="on">Google Sheet</button></div>
       <div class="how">Leads, settings, templates and logins are all saved in one Google Sheet you own. One-time setup, about 10 minutes:
       <ol><li>Create a new, empty Google Sheet (sheets.new) while signed in with your company Google account and copy its link.</li>
-      <li>Open <b>console.cloud.google.com</b> → New project → name it <code>Lead Agent</code>.</li>
+      <li>Open <b>console.cloud.google.com</b> → New project → name it <code>LeadPilot AI</code>.</li>
       <li>APIs &amp; Services → Library → search <b>Google Sheets API</b> → Enable.</li>
       <li>APIs &amp; Services → Credentials → Create credentials → <b>Service account</b> → name <code>lead-agent</code> → Done.</li>
       <li>Click the new service account → Keys → Add key → Create new key → <b>JSON</b>. A file downloads. Upload it below.</li>
@@ -223,7 +436,7 @@ async function pageSetup() {
     2: `<h2>2. Connect your sending Gmail</h2>
       <div class="how">The agent sends and reads email with a Gmail <b>App Password</b> (safer than your real password, and you can cancel it any time).
       <ol><li>Open <b>myaccount.google.com</b> signed in to your sending Gmail → Security → turn on <b>2-Step Verification</b>.</li>
-      <li>Search <b>App passwords</b> at the top of that page → app name <code>Lead Agent</code> → Create.</li>
+      <li>Search <b>App passwords</b> at the top of that page → app name <code>LeadPilot AI</code> → Create.</li>
       <li>Copy the 16-letter password and paste it below.</li>
       <li>In Gmail → Settings → See all settings → Forwarding and POP/IMAP → <b>Enable IMAP</b> → Save.</li></ol></div>
       <div class="row2"><label class="f"><span>Gmail address</span><input type="email" id="gmailUser" value="${esc(conn.gmailUser || '')}" placeholder="sales@yourcompany.com"></label>
@@ -235,11 +448,11 @@ async function pageSetup() {
       <div class="how">Nothing to set up. The app finds businesses on <b>OpenStreetMap</b> (free open map data) and with a free web search, and finds LinkedIn prospects the same way. No key and no payment.</div>`,
     5: `<h2>5. Create your owner login</h2>
       <div class="how">This is your login. You can add your team (Team Leader, LinkedIn Executive) afterwards under <b>Team &amp; logins</b>.</div>
-      <div class="row2"><label class="f"><span>Your name</span><input type="text" id="oName" value="Rennie Priya"></label><label class="f"><span>Username</span><input type="text" id="oUser" value="rennie" autocomplete="username"></label></div>
+      <div class="row2"><label class="f"><span>Your name</span><input type="text" id="oName" placeholder="e.g. Rennie Priya"></label><label class="f"><span>Username (login ID)</span><input type="text" id="oUser" placeholder="e.g. palmstory-admin" autocomplete="username"></label></div>
       <label class="f"><span>Password (8+ characters)</span><input type="password" id="oPass" autocomplete="new-password"></label>`,
   };
   root().innerHTML = `<div class="center"><div class="wizard panel" style="padding:30px">
-    <span class="word">Lead Agent</span> <span class="sub" style="letter-spacing:.2em;text-transform:uppercase;margin-left:8px">first-time setup</span>
+    <span class="word">LeadPilot AI</span> <span class="sub" style="letter-spacing:.2em;text-transform:uppercase;margin-left:8px">first-time setup</span>
     <div class="steps">${names.map((n, i) => `<span class="${i + 1 === step ? 'on' : (done[i + 1] || (i === 4 && st.configured && !st.needsOwner)) ? 'done' : ''}">${done[i + 1] ? '✓ ' : ''}${i + 1}. ${n}</span>`).join('')}</div>
     ${st.sheetError ? `<div class="notice err">${esc(st.sheetError)}</div>` : ''}
     <div id="msg"></div>${body[step]}
@@ -249,7 +462,9 @@ async function pageSetup() {
     </div></div></div>`;
   $$('.copy').forEach(b => b.onclick = () => copy(b.dataset.c));
   const msg = (t, cls) => { $('#msg').innerHTML = `<div class="notice ${cls}">${esc(t)}</div>`; };
-  if (step === 1) {
+  if ($('#useSupa')) $('#useSupa').onclick = () => { conn.setupStore = 'supabase'; sessionStorage.setItem('aav_store', 'supabase'); pageSetup(); };
+  if ($('#useSheet')) $('#useSheet').onclick = () => { sessionStorage.setItem('aav_store', 'sheet'); conn.setupStore = 'sheet'; pageSetup(); };
+  if (step === 1 && $('#drop')) {
     const pickFile = () => $('#saFile').click();
     $('#drop').onclick = pickFile;
     $('#drop').ondragover = e => { e.preventDefault(); $('#drop').classList.add('over'); };
@@ -260,12 +475,12 @@ async function pageSetup() {
   }
   const save = async () => {
     const b = {};
-    for (const id of ['sheetUrl', 'gmailUser', 'gmailAppPassword', 'geminiKey']) if ($('#' + id)) b[id] = $('#' + id).value.trim();
+    for (const id of ['sheetUrl', 'gmailUser', 'gmailAppPassword', 'geminiKey', 'supabaseUrl', 'supabaseKey']) if ($('#' + id)) b[id] = $('#' + id).value.trim();
     if (step === 3) b.aiProvider = 'gemini';
     await api('/connections', { method: 'POST', body: b });
   };
   const testName = { 1: 'sheet', 2: 'gmail', 3: 'gemini', 4: 'free' }[step];
-  const test = async () => { await save(); if (step === 3 && !$('#geminiKey').value.trim()) { msg('No key: the app uses your templates. You can add a free Gemini key later on the Connections page.', 'ok'); return {}; } const r = await api('/connections/test', { method: 'POST', body: { what: testName } }); msg(r.msg, 'ok'); return r; };
+  const test = async () => { await save(); if (step === 3 && !$('#geminiKey').value.trim()) { msg('No key: the app uses your templates. You can add a free Gemini key later on the Connections page.', 'ok'); return {}; } if (step === 1 && conn.setupStore === 'supabase') { const r = await api('/connections/supabase/move', { method: 'POST', body: {} }); msg(r.msg, 'ok'); return r; } const r = await api('/connections/test', { method: 'POST', body: { what: testName } }); msg(r.msg, 'ok'); return r; };
   if ($('#back')) $('#back').onclick = () => go(step - 1);
   if ($('#test')) $('#test').onclick = e => busy(e.currentTarget, test);
   if ($('#next')) $('#next').onclick = e => busy(e.currentTarget, async () => { try { await test(); go(step + 1); } catch (err) { msg(err.message, 'err'); } });
@@ -277,11 +492,11 @@ async function pageSetup() {
     } catch (err) { msg(err.message, 'err'); }
   });
 }
-function pageNotReady() { root().innerHTML = `<div class="center"><div class="authcard"><div class="halo">${brandMark('')}</div>${brandWordBig()}<div class="tag2">${BR().tagline ? esc(BR().tagline) + ' · ' : ''}Lead Agent</div><div class="notice">The owner hasn't finished setting up the app on the main PC yet.</div></div></div>`; }
+function pageNotReady() { root().innerHTML = `<div class="center"><div class="authcard"><div class="halo">${brandMark('')}</div>${brandWordBig()}<div class="tag2">${BR().tagline ? esc(BR().tagline) + ' · ' : ''}LeadPilot AI</div><div class="notice">The owner hasn't finished setting up the app on the main PC yet.</div></div></div>`; }
 
 /* ------------------------------------------------------------ login */
 function pageLogin() {
-  root().innerHTML = `<div class="center"><form class="authcard" id="lf"><div class="halo">${brandMark('')}</div>${brandWordBig()}<div class="tag2">${BR().tagline ? esc(BR().tagline) + ' · ' : ''}Lead Agent</div>
+  root().innerHTML = `<div class="center"><form class="authcard" id="lf"><div class="halo">${brandMark('')}</div>${brandWordBig()}${S.state.workspace && S.state.isLocal ? '<div style="text-align:center;margin:-4px 0 6px"><a href="#" id="wsSwitch" class="sub">⇄ Switch business</a></div>' : ''}<div class="tag2">${BR().tagline ? esc(BR().tagline) + ' · ' : ''}LeadPilot AI</div>
     <div id="msg"></div>
     <label class="f"><span>Username</span><input type="text" id="u" autocomplete="username" required autofocus></label>
     <label class="f"><span>Password</span><input type="password" id="p" autocomplete="current-password" required></label>
@@ -294,47 +509,72 @@ function pageLogin() {
 }
 
 /* ------------------------------------------------------------ dashboard */
+// sales: the selling pipeline and deal value; booking: upcoming bookings
+function modePanel(d, t) {
+  const m = d.mode || {}; if (!m.type || m.type === 'consult') return '';
+  const money = n => n ? '₹ ' + fmt(Math.round(n)) : '–';
+  if (m.type === 'sales') {
+    const steps = [['Leads found', t.raw + t.linkedin, 'leads'], ['Pitched', t.emailed, 'leads'], ['Replied', t.replied, 'replies'], ['Hot buyers', t.interested, 'interested'], ['Deals won', t.qualified, 'qualified']];
+    return `<div class="panel modepanel"><h2>Sales pipeline</h2><div class="desc">From a found lead to a closed deal · deals this month: <b>${fmt(m.dealsMonth)}</b> · value won: <b>${money(m.dealValue)}</b>${m.pipelineValue ? ` · in the pipeline: ${money(m.pipelineValue)}` : ''}</div>
+      <div class="funnel">${steps.map(([l, v, go], i) => `<a class="fstep" href="#/${go}"><b>${fmt(v)}</b><span>${l}</span>${i ? `<small>${pct(v, steps[i - 1][1])}</small>` : ''}</a>`).join('')}</div></div>`;
+  }
+  return `<div class="panel modepanel"><h2>Bookings</h2><div class="desc">Bookings this month: <b>${fmt(m.dealsMonth)}</b> · ${fmt(t.interested)} booking request(s) waiting · <a href="#/interested">answer them</a>${m.bookingLink ? '' : ' · <b>Add your booking link</b> in Settings so every pitch can share it'}</div>
+    ${m.upcoming && m.upcoming.length ? `<div class="ilist">${m.upcoming.map(b => `<div class="irow"><span class="dot on"></span><div style="flex:1"><div class="strong">${esc(b.when)} · ${esc(b.name)}</div><div class="sub">${esc(b.service)}</div></div></div>`).join('')}</div>` : '<div class="sub">No upcoming bookings yet. Confirm one from Booking requests with its date and time.</div>'}</div>`;
+}
 async function pageDashboard(el) {
   const d = await api('/dashboard'); const t = d.totals, a = d.agent, s = d.series;
   const last7 = k => s.slice(-7).reduce((x, r) => x + r[k], 0);
   const isOwner = S.me.role === 'owner';
-  el.innerHTML = head('Dashboard', '', `<a class="btn" href="${esc(a.sheetUrl)}" target="_blank" rel="noopener">Open Google Sheet</a><button class="btn" id="rf">Refresh</button>`) +
-    `<div class="agentbar"><span class="dot ${a.on ? 'on' : 'off'}"></span><b>${a.on ? 'Agent is working' : 'Agent is paused'}</b>
-      <span class="meta">Replies ${a.replyMode === 'draft' ? 'saved as drafts' : 'sent automatically'} · Tone: ${esc(a.tone)} · ${a.started ? `Sending ${a.sentToday} of ${a.todayLimit} today` : 'Sending starts ' + esc(a.startDate)}</span>
-      ${isOwner ? `<button class="btn primary" id="pitchAll" title="Pitch everyone waiting on email, LinkedIn and WhatsApp, within the safe daily limits">⚡ Pitch everything now</button>` : ''}
-      ${isOwner ? `<label class="switch" style="margin-left:auto"><input type="checkbox" id="onoff" ${a.on ? 'checked' : ''}><i></i><span>${a.on ? 'ON' : 'OFF'}</span></label>` : ''}</div>
+  const hr = new Date().getHours(), hello = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  el.innerHTML = `<div class="hero"><div class="hl"><div class="hdate">${new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</div><h1>${hello}, ${esc(String(S.me.name || '').split(' ')[0])}</h1>
+      <div class="hmeta"><span class="pill ${a.on ? 'ok' : 'off'}"><span class="dot ${a.on ? 'on' : 'off'}"></span>${a.on ? 'Agent is working' : 'Agent is paused'}</span><span>Replies ${a.replyMode === 'draft' ? 'saved as drafts' : 'sent automatically'}</span><span>Tone: ${esc(a.tone)}</span><span>${a.started ? `Sending ${a.sentToday} of ${a.todayLimit} today` : 'Sending starts ' + esc(a.startDate)}</span></div></div>
+      <div class="hr">${isOwner ? `<label class="switch big" title="Switch the whole agent on or off"><input type="checkbox" id="onoff" ${a.on ? 'checked' : ''}><i></i><span>${a.on ? 'Agent ON' : 'Agent OFF'}</span></label>` : ''}
+      ${a.sheetUrl && a.storage !== 'supabase' ? `<a class="btn" href="${esc(a.sheetUrl)}" target="_blank" rel="noopener">Open Google Sheet</a>` : ''}<button class="btn" id="rf">Refresh</button></div></div>
+    ${modePanel(d, t)}
     <section class="kpis">
       ${kpi('Leads found', fmt(t.raw + t.linkedin), `+${fmt(last7('found'))} in 7 days`, '', 'leads')}
       ${kpi('Emailed', fmt(t.emailed), `${fmt(t.waiting)} waiting · ${fmt(t.bounced)} bounced`, '', 'leads')}
       ${kpi('Replies', fmt(t.replied), `from people (${fmt(t.repliedEmail)} email · ${fmt(t.repliedLinkedIn)} LinkedIn) · ${pct(t.replied, t.emailed)} reply rate${t.waitingAnswer ? ` · <b>${fmt(t.waitingAnswer)} waiting for you</b>` : ''}${t.automatic ? ` · ${fmt(t.automatic)} automatic messages` : ''}`, '', 'replies')}
-      ${kpi('Qualified leads', fmt(t.qualified), `confirmed, ready to work · ${fmt(t.interested)} interested (hot / warm)`, 'gold', 'qualified')}
+      ${kpi(T().qualified, fmt(t.qualified), `${T().kpiQ} · ${fmt(t.interested)} ${T().interested.toLowerCase()}`, 'gold', 'qualified')}
       ${kpi('LinkedIn to connect', fmt(t.linkedinToConnect), `${fmt(t.linkedin)} prospects total`, '', 'linkedin')}
       <div class="kpi go" data-go="activity" role="link" tabindex="0" title="Open Agent activity"><div class="label">Emails sent today</div><div class="value">${fmt(a.sentToday)} / ${fmt(a.todayLimit)}</div><div class="bar"><i style="width:${Math.min(100, a.todayLimit ? a.sentToday / a.todayLimit * 100 : 0)}%"></i></div><div class="hint">limit grows each week</div></div>
     </section>
-    <section id="limitsBox"></section>
+    <div class="dgrid"><div class="dmain">
     <section class="grid"><div class="panel"><h2>Last 14 days</h2><div class="desc">What the agent did each day</div><div class="legend" id="lg"></div><div id="chart" style="height:240px"></div></div>
       <div class="panel"><h2>Pipeline</h2><div class="desc">From found to qualified, all time</div>${funnel([['Leads found', t.raw], ['Email found', t.withEmail], ['Emailed', t.emailed], ['Replied (people)', t.replied], ['Interested', t.interested + t.qualified], ['Qualified', t.qualified]])}
       <div class="sub" style="margin-top:12px">Reply rate ${pct(t.replied, t.emailed)} · Interested from replies ${pct(t.interested + t.qualified, t.replied)} · Qualified from interested ${pct(t.qualified, t.interested + t.qualified)}</div></div></section>
-    <section class="grid3"><div class="panel"><h2>Lead status</h2><div class="desc">Email leads</div>${blist(d.rawStatus, '#7a1f35', 8)}</div>
-      <div class="panel"><h2>Services in demand</h2><div class="desc">${t.qualified ? 'What qualified leads want' : 'Best-fit service picked by AI'}</div>${blist(d.services, '#5b7a5f')}</div>
-      <div class="panel"><h2>Newest qualified leads</h2><div class="desc">Confirmed after the call: ready to work with ${esc(BR().name)}</div>${d.recentQualified.length ? d.recentQualified.map(q => `<div class="field"><div class="strong">${esc(q['Business Name'] || q['Contact Name'])} ${tag(q['Lead Score'])}</div><div class="sub">${esc(q['Service Needed'])} · ${esc(q.Source)} · ${esc(q['Date Qualified'])}</div></div>`).join('') : '<div class="sub">None yet. They appear when someone says yes.</div>'}</div></section>`;
+    <section class="grid3"><div class="panel"><h2>Lead status</h2><div class="desc">Email leads</div>${blist(d.rawStatus, '#b8862f', 8)}</div>
+      <div class="panel"><h2>Services in demand</h2><div class="desc">${t.qualified ? 'What qualified leads want' : 'Best-fit service picked by AI'}</div>${blist(d.services, '#12b886')}</div>
+      <div class="panel"><h2>Newest qualified leads</h2><div class="desc">Confirmed after the call: ready to work with ${esc(BR().name)}</div>${d.recentQualified.length ? d.recentQualified.map(q => `<div class="field"><div class="strong">${esc(q['Business Name'] || q['Contact Name'])} ${tag(q['Lead Score'])}</div><div class="sub">${esc(q['Service Needed'])} · ${esc(q.Source)} · ${esc(q['Date Qualified'])}</div></div>`).join('') : '<div class="sub">None yet. They appear when someone says yes.</div>'}</div></section></div><aside class="dside" id="dside"></aside></div>`;
   chart($('#chart'), $('#lg'), s);
-  if (S.me.role !== 'linkedin') renderLimits($('#limitsBox'), ['email', 'linkedin', 'whatsapp'], { email: a.sentToday, emailToday: a.todayLimit });
   if (S.me.role !== 'linkedin') dashExtras(el, isOwner);
   $('#rf').onclick = () => route();
   $$('.kpi.go[data-go]').forEach(k => { const go = () => { if (k.dataset.go === 'replies') { sessionStorage.setItem('rp_src', 'gmail'); sessionStorage.setItem('rp_view', 'all'); } location.hash = '#/' + k.dataset.go; }; k.onclick = go; k.onkeydown = e => { if (e.key === 'Enter') go(); }; });
   if ($('#pitchAll')) $('#pitchAll').onclick = e => { if (!confirm('Pitch everyone waiting now?\n\n• Email: imported leads first, then all waiting leads and follow-ups\n• LinkedIn: connection requests + prepared messages\n• WhatsApp: approved template (if connected)\n\nAll within the safe daily limits.')) return; busy(e.currentTarget, async () => { const r = await api('/pitch/all', { method: 'POST', body: {} }); modal('Pitching everything', `<div class="msg" style="white-space:pre-wrap">${esc(r.text)}</div>`, '<a class="btn primary" href="#/activity" onclick="closeLayer()">See progress</a>'); }); };
-  if ($('#onoff')) $('#onoff').onchange = async e => { try { await api('/agent/toggle', { method: 'POST', body: { on: e.target.checked } }); toast(e.target.checked ? 'Agent switched ON' : 'Agent paused'); route(); } catch (err) { toast(err.message, true); } };
+  if ($('#onoff')) $('#onoff').onchange = async e => { e.target.nextElementSibling.nextElementSibling.textContent = e.target.checked ? 'Agent ON' : 'Agent OFF'; try { await api('/agent/toggle', { method: 'POST', body: { on: e.target.checked } }); toast(e.target.checked ? 'Agent switched ON' : 'Agent paused'); route(); } catch (err) { toast(err.message, true); } };
 }
 // Alarms (problems to look at), sending inboxes (auto-switch + how many are needed), today's lead target
+// AI advisor & risk manager: the daily brief, risks with what to do, what it fixed by itself, what replies best
+function advisorPanel(a) {
+  if (!a || !a.at) return `<div class="panel advpanel" style="grid-column:1/-1"><h2>🧭 AI advisor</h2><div class="desc">Checks results and risks every hour. <button class="btn sm" id="advRun">Check now</button></div></div>`;
+  const lv = { high: '🔴', warn: '🟠', ok: '⚪' }, st = a.stats || {};
+  const risks = (a.risks || []).filter(r => r.level !== 'ok');
+  return `<div class="panel advpanel" style="grid-column:1/-1"><h2>🧭 AI advisor <span class="sub" style="font-weight:400">· checked ${new Date(a.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span> <button class="btn sm ghost" id="advRun" style="float:right">Check now</button></h2>
+    <div class="desc">This week: ${st.sent7 || 0} emails · ${st.replies7 || 0} real replies (${st.replyRate || 0}%) · ${st.interested7 || 0} interested · bounce ${st.bounceRate || 0}% · ${st.ready || 0} qualified leads waiting · ${st.inboxesWorking || 0}/${st.inboxes || 0} inboxes working</div>
+    <ul style="margin:8px 0 0 18px;line-height:1.6">${(a.brief || []).map(b => `<li>${esc(b)}</li>`).join('')}</ul>
+    ${risks.length ? `<h3 style="margin:14px 0 6px">Risks</h3>${risks.map(r => `<div style="margin:4px 0">${lv[r.level] || ''} <b>${esc(r.title)}</b> <span class="sub">${esc(r.detail)}${r.fix ? ' → ' + esc(r.fix) : ''}</span></div>`).join('')}` : '<div class="sub" style="margin-top:10px">✓ No risks right now.</div>'}
+    ${(a.actions || []).length ? `<h3 style="margin:14px 0 6px">Fixed by itself today</h3>${a.actions.slice(0, 6).map(x => `<div class="sub">✓ ${esc(x)}</div>`).join('')}` : ''}
+    ${(a.top || []).length || (a.bottom || []).length ? `<h3 style="margin:14px 0 6px">What works</h3><div class="sub">${(a.top || []).length ? 'Best replies: ' + a.top.map(g => `${esc(g.name)} (${g.replied}/${g.sent})`).join(', ') : 'No replies yet to compare.'}${(a.bottom || []).length ? '<br>No replies yet: ' + a.bottom.map(g => `${esc(g.name)} (${g.sent} sent)`).join(', ') : ''}${a.focus && (a.focus.up || []).length ? '<br>Lead finding now searches more: ' + a.focus.up.slice(0, 6).map(esc).join(', ') : ''}</div>` : ''}
+  </div>`;
+}
 async function dashExtras(el, isOwner) {
-  const box = document.createElement('section'); box.className = 'grid'; box.style.marginTop = '18px'; el.appendChild(box);
-  const [al, ib, us] = await Promise.all([api('/alarms').catch(() => []), api('/inboxes').catch(() => null), api('/usage').catch(() => null)]);
+  const box = document.createElement('section'); box.className = 'dstack'; ($('#dside', el) || el).appendChild(box);
+  const [al, ib, us, adv] = await Promise.all([api('/alarms').catch(() => []), api('/inboxes').catch(() => null), api('/usage').catch(() => null), api('/advisor').catch(() => null)]);
   const when = iso => new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  box.innerHTML = `<div class="panel alarmpanel"><h2>⚠ Alarms ${al.length ? `<span class="tag red">${al.length}</span>` : ''}</h2><div class="desc">Emails not delivered (address not found), inboxes paused, replies that could not be sent</div>
+  box.innerHTML = advisorPanel(adv) + `<div class="panel alarmpanel"><h2>⚠ Alarms ${al.length ? `<span class="tag red">${al.length}</span>` : ''}</h2><div class="desc">Emails not delivered (address not found), inboxes paused, replies that could not be sent</div>
       ${al.length ? `<div class="alarms">${al.slice(0, 12).map(a => `<div class="alarm ${esc(a.kind)}"><div class="strong">${esc(a.title)}</div><div class="sub">${esc(a.text)}</div><div class="sub">${when(a.at)}</div></div>`).join('')}</div>${isOwner || S.me.role === 'leader' ? '<button class="btn sm ghost" id="clrAl" style="margin-top:10px">Clear all alarms</button>' : ''}` : '<div class="sub">✓ No problems. Everything is running.</div>'}</div>
     <div class="panel"><h2>Sending inboxes</h2><div class="desc">${ib && ib.order === 'one-by-one' ? 'One by one: each inbox sends until its own daily limit, then the next takes over' : 'Every inbox sends a little all day'}; an inbox with a problem is paused and the others take over. ${ib ? `Today: up to <b>${fmt(ib.capacity)}</b> emails across ${ib.list.length} inboxes.` : ''}</div>
-      ${ib ? `<div class="ilist">${ib.list.map(i => `<div class="irow"><span class="dot ${i.paused ? 'off' : 'on'}"></span><div style="flex:1;min-width:0"><div class="strong" style="overflow:hidden;text-overflow:ellipsis">${ib.order === 'one-by-one' ? i.order + '. ' : ''}${esc(i.user)}${i.main ? ' <span class="sub">(main)</span>' : ''}${ib.active === i.user ? ' <span class="tag green">sending now</span>' : ''}</div><div class="sub">${i.paused ? `Paused: ${esc(i.reason)} (until ${when(i.pausedUntil)})` : `Sent today ${i.sentToday} / ${i.limit}${i.sentToday >= i.limit ? ' · <b>full for today</b>, the other inboxes take over' : ''}`}</div></div>${i.paused && isOwner ? `<button class="btn sm" data-resume="${esc(i.user)}">Resume</button>` : ''}</div>${isOwner ? `<div class="ilim" data-ilim="${esc(i.user)}"><label>Per day <input type="number" min="1" max="500" value="${esc(i.perDay)}" placeholder="${esc(ib.perInbox)}"></label><select title="Warm-up"><option value="" ${!i.warmup ? 'selected' : ''}>Warm-up: as in Settings</option><option value="no" ${i.warmup === 'no' ? 'selected' : ''}>Old account: full from day one</option><option value="yes" ${i.warmup === 'yes' ? 'selected' : ''}>New account: warm up slowly</option></select><button class="btn sm">Save</button></div>` : ''}`).join('')}</div>
+      ${ib ? `<div class="ilist">${ib.list.map(i => `<div class="irow"><span class="dot ${i.paused || i.sentToday >= i.limit ? 'off' : 'on'}" title="${i.off ? 'Turned off' : i.paused ? 'Paused, turns on again by itself' : i.sentToday >= i.limit ? 'Off for today, turns on again tomorrow' : 'On'}"></span><div style="flex:1;min-width:0"><div class="strong" style="overflow:hidden;text-overflow:ellipsis">${ib.order === 'one-by-one' ? i.order + '. ' : ''}${esc(i.user)}${i.main ? ' <span class="sub">(main)</span>' : ''}${ib.active === i.user ? ' <span class="tag green">sending now</span>' : ''}</div><div class="sub">${i.off ? 'Turned off: sends no emails and its replies are not read. Turn it on when the Gmail works again.' : i.paused ? `Off until ${when(i.pausedUntil)}: ${esc(i.reason)}. Turns on again by itself, the other inboxes send meanwhile.` : i.sentToday >= i.limit ? `<b>Off for today</b>: daily limit reached (${i.sentToday} / ${i.limit}). Turns on again by itself tomorrow (12:00 AM), the other inboxes take over.` : `On · sent today ${i.sentToday} / ${i.limit}`}</div></div>${isOwner ? `<div style="display:flex;gap:6px;flex-shrink:0">${i.paused && !i.off ? `<button class="btn sm" data-resume="${esc(i.user)}">Resume</button>` : ''}<button class="btn sm ${i.off ? 'primary' : 'ghost'}" data-ioff="${esc(i.user)}" data-on="${i.off ? '1' : ''}" title="${i.off ? 'Use this inbox again' : 'Stop using this inbox: no sending, no reading'}">${i.off ? 'Turn on' : 'Turn off'}</button></div>` : ''}</div>${isOwner ? `<div class="ilim" data-ilim="${esc(i.user)}"><label>Per day <input type="number" min="1" max="500" value="${esc(i.perDay)}" placeholder="${esc(ib.perInbox)}"></label><select title="Warm-up"><option value="" ${!i.warmup ? 'selected' : ''}>Warm-up: as in Settings</option><option value="no" ${i.warmup === 'no' ? 'selected' : ''}>Old account: full from day one</option><option value="yes" ${i.warmup === 'yes' ? 'selected' : ''}>New account: warm up slowly</option></select><button class="btn sm">Save</button></div>` : ''}`).join('')}</div>
       ${(ib.wa || []).length ? `<h3 style="margin:14px 0 6px">WhatsApp numbers</h3><div class="ilist">${ib.wa.map(n => `<div class="irow"><span class="dot ${n.paused ? 'off' : 'on'}"></span><div style="flex:1;min-width:0"><div class="strong">${esc(n.label)}${n.main ? ' <span class="sub">(main)</span>' : ''}</div><div class="sub">${n.paused ? `Paused: ${esc(n.reason)} (until ${when(n.pausedUntil)})` : `Sent today ${n.sentToday} / ${n.limit}${n.sentToday >= n.limit ? ' · <b>full for today</b>, the other numbers take over' : ''}`}</div></div>${n.paused && isOwner ? `<button class="btn sm" data-waresume="${esc(n.id)}">Resume</button>` : ''}</div>`).join('')}</div>` : ''}
       <div class="notice" style="margin-top:12px">Your target: <b>${fmt(ib.target)}</b> emails a day. Your ${ib.list.length} inboxes can send <b>${fmt(ib.capacity)}</b> today.${ib.capacity < ib.target ? ` To reach the target, add about ${Math.ceil((ib.target - ib.capacity) / 100)} more old Gmail account(s) at 100 a day (Connections → Extra sending inboxes), or raise an inbox's "Per day" above.` : ' ✓ Enough to reach the target.'}</div>` : '<div class="sub">–</div>'}</div>
     ${us ? `<div class="panel"><h2>Leads today</h2><div class="desc">Daily target and best-fit leads · click a card to see the leads</div>
@@ -343,9 +583,11 @@ async function dashExtras(el, isOwner) {
     <div class="panel"><h2>Tokens today</h2><div class="desc">Full details on <a href="#/usage">Tokens &amp; usage</a></div>
       ${tokbar('AI requests', us.ai.requestsToday, us.ai.limit)}${tokbar('Emails', us.mail.sentToday, us.mail.capacityToday)}<div class="sub" style="margin-top:8px">${fmt(us.ai.tokensToday)} AI tokens today · about ${fmt(us.perLead.tokens)} tokens per lead</div></div>` : ''}`;
   $$('[data-lv]', box).forEach(k => { const go = () => { try { sessionStorage.setItem('leads_view', k.dataset.lv); } catch (e) {} location.hash = '#/leads'; }; k.onclick = go; k.onkeydown = e => { if (e.key === 'Enter') go(); }; });
+  if ($('#advRun')) $('#advRun').onclick = e => busy(e.currentTarget, async () => { const r = await api('/advisor/run', { method: 'POST' }); toast(r.msg); route(); });
   if ($('#clrAl')) $('#clrAl').onclick = e => busy(e.currentTarget, async () => { if (!confirm('Clear all alarms?')) return; await api('/alarms', { method: 'DELETE' }); route(); });
   $$('[data-ilim]').forEach(row => { const b = $('button', row); b.onclick = () => busy(b, async () => { await api('/inboxes/' + encodeURIComponent(row.dataset.ilim), { method: 'PATCH', body: { perDay: $('input', row).value, warmup: $('select', row).value } }); toast('Saved: ' + row.dataset.ilim); route(); }); });
   $$('[data-waresume]').forEach(b => b.onclick = () => busy(b, async () => { await api('/wa-numbers/' + encodeURIComponent(b.dataset.waresume) + '/resume', { method: 'POST', body: {} }); toast('WhatsApp number resumed'); route(); }));
+  $$('[data-ioff]').forEach(b => b.onclick = () => { const on = !!b.dataset.on; if (!on && !confirm(`Turn off ${b.dataset.ioff}?\n\nIt will send no emails and its replies will not be read until you turn it on again. The other inboxes send its emails.`)) return; busy(b, async () => { await api('/inboxes/' + encodeURIComponent(b.dataset.ioff), { method: 'PATCH', body: { off: !on } }); toast((on ? 'Turned on: ' : 'Turned off: ') + b.dataset.ioff); route(); }); });
   $$('[data-resume]').forEach(b => b.onclick = () => busy(b, async () => { await api('/inboxes/' + encodeURIComponent(b.dataset.resume) + '/resume', { method: 'POST', body: {} }); toast('Inbox resumed'); route(); }));
 }
 const tokbar = (l, used, max) => `<div style="margin-top:10px"><div class="sub" style="display:flex"><span>${l}</span><span style="margin-left:auto">${fmt(used)} used · ${fmt(Math.max(0, max - used))} left</span></div><div class="bar"><i style="width:${Math.min(100, max ? used / max * 100 : 0)}%"></i></div></div>`;
@@ -397,7 +639,7 @@ const kpi = (l, v, h, cls = '', go = '') => `<div class="kpi ${cls}${go ? ' go' 
 function funnel(steps) { const max = Math.max(1, steps[0][1]); return `<div class="funnel">${steps.map(([n, v]) => `<div class="frow"><span class="l">${n}</span><div class="ftrack"><div class="ffill" style="width:${Math.max(2, v / max * 100)}%"></div></div><span class="n">${fmt(v)}</span></div>`).join('')}</div>`; }
 function blist(obj, color, n = 7) { const e = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).slice(0, n); if (!e.length) return '<div class="sub">No data yet</div>'; const m = e[0][1]; return `<div class="blist">${e.map(([k, v]) => `<div class="bi"><div class="t"><span class="nm" title="${esc(k)}">${esc(k)}</span><span class="bb"><i style="width:${v / m * 100}%;background:${color}"></i></span></div><span class="v">${fmt(v)}</span></div>`).join('')}</div>`; }
 function chart(el, lg, s) {
-  const SR = [{ k: 'found', n: 'Leads found', c: '#8ab4ff' }, { k: 'emailed', n: 'Emails sent', c: '#7a1f35' }, { k: 'replies', n: 'Replies', c: '#ff7a6b' }, { k: 'interested', n: 'Interested', c: '#8f9c8c' }, { k: 'qualified', n: 'Qualified', c: '#5b7a5f' }];
+  const SR = [{ k: 'found', n: 'Leads found', c: '#e8c47a' }, { k: 'emailed', n: 'Emails sent', c: '#b8862f' }, { k: 'replies', n: 'Replies', c: '#7a4e16' }, { k: 'interested', n: 'Interested', c: '#d97706' }, { k: 'qualified', n: 'Qualified', c: '#12b886' }];
   lg.innerHTML = SR.map(x => `<span><i style="background:${x.c}"></i>${x.n}</span>`).join('');
   const W = el.clientWidth || 700, H = 240, P = { l: 34, r: 12, t: 10, b: 26 };
   const max = Math.max(4, ...s.flatMap(r => SR.map(x => r[x.k]))), step = Math.ceil(max / 4), top = step * 4;
@@ -413,8 +655,54 @@ function chart(el, lg, s) {
 }
 
 /* ------------------------------------------------------------ generic table */
+// ---- Interested / Qualified leads: a chart strip (heat, source, follow-ups) + one card per lead (click = details)
+const isMail = v => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v || '').trim());
+const leadTitle = r => { const b = String(r['Business Name'] || '').trim(), c = String(r['Contact Name'] || '').trim(); if (b && !isMail(b)) return b; if (c && !isMail(c)) return c; const m = b || c || r.Email || ''; return isMail(m) ? m.split('@')[0] : m; };
+function donut(parts, size = 120) {
+  const tot = parts.reduce((t, x) => t + x.v, 0) || 1, r = 46, C = 2 * Math.PI * r; let off = 0;
+  const arcs = parts.filter(x => x.v).map(x => { const len = x.v / tot * C, el = `<circle r="${r}" cx="60" cy="60" fill="none" stroke="${x.c}" stroke-width="16" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 60 60)"><title>${esc(x.l)}: ${x.v}</title></circle>`; off += len; return el; }).join('');
+  return `<svg viewBox="0 0 120 120" width="${size}" height="${size}" class="donut"><circle r="${r}" cx="60" cy="60" fill="none" stroke="#f1e8d4" stroke-width="16"/>${arcs}<text x="60" y="58" text-anchor="middle" class="dn">${parts.reduce((t, x) => t + x.v, 0)}</text><text x="60" y="76" text-anchor="middle" class="dl">leads</text></svg>`;
+}
+function qualCards(el, mode, { rows, empty, onRow }) {
+  const HEAT = { Hot: ['#e8590c', '🔥 Hot'], Warm: ['#d4a24c', '☀ Warm'], Cold: ['#8a9bb0', '❄ Cold'] };
+  const heat = h => HEAT[h] ? h : 'Warm';
+  const n = k => rows.filter(r => heat(r['Lead Score']) === k).length;
+  const src = r => r.Source === 'LinkedIn' ? 'LinkedIn' : /phone|whatsapp/i.test(r.Source || '') ? 'Phone / WhatsApp' : 'Email';
+  const srcN = ['Email', 'LinkedIn', 'Phone / WhatsApp'].map(k => [k, rows.filter(r => src(r) === k).length]);
+  const fu1 = rows.filter(r => r['Follow-up 1 On']).length, fu2 = rows.filter(r => r['Follow-up 2 On']).length, talked = rows.filter(r => r['Last Contact On']).length;
+  const bar = (l, v, max, c) => `<div class="qbar"><div class="ql"><span>${l}</span><b>${v}</b></div><div class="qt"><i style="width:${max ? Math.max(3, v / max * 100) : 0}%;background:${c}"></i></div></div>`;
+  let q = '', hf = '';
+  el.innerHTML = `${rows.length ? `<section class="qcharts">
+      <div class="panel qc"><h3>How hot</h3><div class="qrow">${donut(['Hot', 'Warm', 'Cold'].map(k => ({ l: k, v: n(k), c: HEAT[k][0] })))}<div class="qleg">${['Hot', 'Warm', 'Cold'].map(k => `<button class="qchip" data-h="${k}"><i style="background:${HEAT[k][0]}"></i>${HEAT[k][1]} <b>${n(k)}</b></button>`).join('')}</div></div></div>
+      <div class="panel qc"><h3>Where they came from</h3>${srcN.map(([k, v]) => bar(k, v, rows.length, k === 'LinkedIn' ? '#a8741f' : k === 'Email' ? '#d4a24c' : '#7a4e16')).join('')}</div>
+      <div class="panel qc"><h3>${mode === 'qualified' ? 'Progress' : 'Follow-up progress'}</h3>${bar('Follow-up 1 sent', fu1, rows.length, '#c8962f')}${bar('Follow-up 2 sent', fu2, rows.length, '#a8741f')}${bar('Talked to the team', talked, rows.length, '#12b886')}</div>
+    </section>` : ''}
+    <div class="toolbar qtool"><input type="search" id="qq" placeholder="Search name, company, service…"><div class="seg" id="qh"><button data-f="" class="on">All (${rows.length})</button>${['Hot', 'Warm', 'Cold'].map(k => `<button data-f="${k}">${HEAT[k][1]} (${n(k)})</button>`).join('')}</div><span class="count" id="qcnt"></span></div>
+    <div id="qgrid"></div>`;
+  const draw = () => {
+    const list = rows.filter(r => (!hf || heat(r['Lead Score']) === hf) && (!q || Object.values(r).join(' ').toLowerCase().includes(q)));
+    $('#qcnt', el).textContent = `${list.length} shown`;
+    $$('#qh button', el).forEach(b => b.classList.toggle('on', b.dataset.f === hf));
+    if (!list.length) { $('#qgrid', el).innerHTML = `<div class="tablewrap"><div class="empty"><b>${q || hf ? 'Nothing matches' : empty[0]}</b>${q || hf ? 'Try a different search or filter.' : empty[1]}</div></div>`; return; }
+    $('#qgrid', el).innerHTML = `<div class="qgrid">${list.map((r, i) => { const h = heat(r['Lead Score']), title = leadTitle(r), sub = [r['Contact Name'] && r['Contact Name'] !== title && !isMail(r['Contact Name']) ? r['Contact Name'] : '', r.Country].filter(Boolean).join(' · '), svc = isMail(r['Service Needed']) ? '' : (r['Service Needed'] || '');
+      const steps = mode === 'qualified' ? [] : [['Interested', true, r['Date Qualified']], ['Follow-up 1', !!r['Follow-up 1 On'], r['Follow-up 1 On']], ['Follow-up 2', !!r['Follow-up 2 On'], r['Follow-up 2 On']], ['Call / talk', !!r['Last Contact On'], r['Last Contact On']]];
+      return `<article class="qcard" data-i="${i}" tabindex="0" style="--hc:${HEAT[h][0]}">
+        <header><div class="qav">${esc(title.charAt(0).toUpperCase() || '?')}</div><div class="qt1"><div class="strong">${esc(title)}</div><div class="sub">${esc(sub || (r.Email || ''))}</div></div><span class="qheat">${HEAT[h][1]}</span></header>
+        <div class="qinfo">${tag(src(r) === 'LinkedIn' ? 'LinkedIn' : src(r) === 'Email' ? 'Email' : 'Phone')}${svc ? `<span class="qsvc">${esc(svc)}</span>` : ''}<span class="qdate">${esc(r['Date Qualified'] || '')}</span></div>
+        ${r.Summary ? `<div class="qsum">${esc(String(r.Summary).slice(0, 140))}</div>` : ''}
+        ${steps.length ? `<div class="qsteps">${steps.map(([l, ok, d]) => `<div class="qs ${ok ? 'ok' : ''}" title="${esc(l)}${d ? ': ' + esc(d) : ''}"><i></i><span>${l}</span></div>`).join('')}</div>
+        <div class="qfu">${[1, 2].map(k => r[`Follow-up ${k} On`] ? '' : `<button class="btn sm" data-fu="${k}" data-id="${esc(r['Lead ID'])}" data-n="${esc(title)}" ${k === 2 && !r['Follow-up 1 On'] ? 'disabled title="Send follow-up 1 first"' : ''}>Send follow-up ${k}</button>`).join('')}${r['Next Step'] ? `<span class="sub">Next: ${esc(String(r['Next Step']).slice(0, 60))}</span>` : ''}</div>` : `<div class="qfu"><span class="sub">${esc(r['Confirmed On'] ? 'Confirmed ' + r['Confirmed On'] : '')}${r.Budget ? ' · ' + esc(r.Budget) : ''}</span></div>`}
+      </article>`; }).join('')}</div>`;
+    $$('.qcard', el).forEach(c => { const open = () => onRow(list[+c.dataset.i]); c.onclick = e => { if (!e.target.closest('button')) open(); }; c.onkeydown = e => { if (e.key === 'Enter') open(); }; });
+  };
+  $('#qq', el).oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
+  $$('#qh button', el).forEach(b => b.onclick = () => { hf = b.dataset.f; draw(); });
+  $$('.qchip', el).forEach(b => b.onclick = () => { hf = hf === b.dataset.h ? '' : b.dataset.h; draw(); });
+  draw();
+}
 function table(el, { rows, cols, statusKey, statusOptions, search = true, onRow, empty, extra = '' }) {
-  let sort = { k: null, d: -1 }, q = '', st = '';
+  let sort = { k: null, d: -1 }, q = (search && S.globalQ ? S.globalQ.toLowerCase() : ''), st = '';
+  const gq0 = search ? (S.globalQ || '') : ''; if (search) S.globalQ = '';
   el.innerHTML = `<div class="toolbar">${search ? '<input type="search" id="q" placeholder="Search name, company, country, service…">' : ''}
     ${statusKey ? `<select id="st"><option value="">All</option>${[...new Set(rows.map(r => r[statusKey]).filter(Boolean))].sort().map(o => `<option>${esc(o)}</option>`).join('')}</select>` : ''}${extra}<span class="count" id="cnt"></span></div><div id="tb"></div>`;
   const draw = () => {
@@ -428,7 +716,7 @@ function table(el, { rows, cols, statusKey, statusOptions, search = true, onRow,
     $$('th', el).forEach(th => th.onclick = () => { sort = { k: th.dataset.k, d: sort.k === th.dataset.k ? -sort.d : -1 }; draw(); });
     $$('tbody tr', el).forEach(tr => { const open = () => onRow && onRow(r[+tr.dataset.i]); tr.onclick = open; tr.onkeydown = e => { if (e.key === 'Enter') open(); }; });
   };
-  if ($('#q', el)) $('#q', el).oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); };
+  if ($('#q', el)) { $('#q', el).value = gq0; $('#q', el).oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); }; }
   if ($('#st', el)) $('#st', el).onchange = e => { st = e.target.value; draw(); };
   draw();
 }
@@ -459,9 +747,15 @@ async function pageLeads(el) {
   const day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10), best = r => r.Quality === 'yes';
   const VIEWS = { all: ['All', () => true], today: ['Found today', r => r['Date Found'] === day], quality: ['★ Best-fit (quality)', best], 'quality-today': ['★ Best-fit today', r => best(r) && r['Date Found'] === day] };
   if (!VIEWS[view]) view = 'all';
-  const rows = all.filter(VIEWS[view][1]);
+  let stage = ''; try { stage = sessionStorage.getItem('leads_stage') || ''; } catch (e) {}
+  const STAGES = ['Raw', 'Verified', 'Qualified', 'High-Priority', 'Rejected'];
+  const rows = all.filter(VIEWS[view][1]).filter(r => !stage || r.Stage === stage);
   el.innerHTML = head('All email leads', view.startsWith('quality') ? 'Best-fit (quality) leads: businesses with an email that the AI scored as a good match for ${esc(BR().name)}. They are NOT clients yet: the agent emails them first. Clients who said yes after a call are on Qualified leads.' : 'Every business the agent found or you imported. Click a row for details.', `<div class="seg">${Object.entries(VIEWS).map(([k, [l, f]]) => `<button data-lv="${k}" class="${view === k ? 'on' : ''}">${l} (${fmt(all.filter(f).length)})</button>`).join('')}</div> <a class="btn" href="#/import">Import leads</a>`) + '<div id="t"></div>';
   $$('[data-lv]', el).forEach(b => b.onclick = () => { try { sessionStorage.setItem('leads_view', b.dataset.lv); } catch (e) {} route(); });
+  dlBar('raw', view === 'all' && !stage ? undefined : rows.map(r => r['Lead ID']), 'the email leads');
+  const inView = all.filter(VIEWS[view][1]);
+  $('#page .head').insertAdjacentHTML('afterend', `<div class="seg stagebar"><button data-ls="" class="${stage ? '' : 'on'}">All stages</button>${STAGES.map(st => `<button data-ls="${st}" class="${stage === st ? 'on' : ''}" title="${esc({ Raw: 'no working email yet', Verified: 'working email + website', Qualified: 'meets all your qualification rules', 'High-Priority': 'qualified + strong fit or already interested', Rejected: 'bounced, bad, do not contact, not interested' }[st])}">${st} (${fmt(inView.filter(r => r.Stage === st).length)})</button>`).join('')}</div>`);
+  $$('[data-ls]', el).forEach(b => b.onclick = () => { try { sessionStorage.setItem('leads_stage', b.dataset.ls); } catch (e) {} route(); });
   // one click: pitch the waiting leads of this view now (best-fit first), within today's limits
   const toPitch = rows.filter(r => ['New', 'Low Fit'].includes(r.Status) && /@/.test(r.Email || '')).sort((a, b) => Number(b['Fit Score'] || 0) - Number(a['Fit Score'] || 0));
   if (toPitch.length) {
@@ -493,7 +787,7 @@ async function pageLeads(el) {
     });
   };
   table($('#t'), { rows, statusKey: 'Status', empty: ['No leads yet', 'The agent adds new businesses every few hours, or import your own list.'],
-    cols: [{ k: '_sel', l: '✓', h: r => `<input type="checkbox" class="sel" data-id="${esc(r['Lead ID'])}" ${sel.has(r['Lead ID']) ? 'checked' : ''} onclick="event.stopPropagation()" aria-label="Select ${esc(r['Business Name'])}">` }, { k: 'Date Found', l: 'Found' }, { k: 'Business Name', l: 'Business', h: r => `<div class="strong">${r.Quality === 'yes' ? '<span title="Best-fit (quality) lead" style="color:var(--accent)">★</span> ' : ''}${esc(r['Business Name'])}</div><div class="sub">${esc(r.Industry)}${r.Profile && pname[r.Profile] ? ` · <span class="tag">◆ ${esc(pname[r.Profile])}</span>` : ''}</div>` }, { k: 'Country', l: 'Location', h: r => `${esc(r.City)}<div class="sub">${esc(r.Country)}</div>` }, { k: 'Email', l: 'Email', h: r => r.Email ? esc(r.Email) : '<span class="sub">not found</span>' }, { k: 'Best Service', l: 'Best service' }, { k: 'Fit Score', l: 'Fit', num: true, h: r => r['Fit Score'] ? `${esc(r['Fit Score'])}<span class="sub">/10</span>` : '<span class="sub">–</span>' }, { k: 'Status', l: 'Status', h: r => tag(r.Status) }, { k: 'Pitched On', l: 'Emailed' }],
+    cols: [{ k: '_sel', l: '✓', h: r => `<input type="checkbox" class="sel" data-id="${esc(r['Lead ID'])}" ${sel.has(r['Lead ID']) ? 'checked' : ''} onclick="event.stopPropagation()" aria-label="Select ${esc(r['Business Name'])}">` }, { k: 'Date Found', l: 'Found' }, { k: 'Business Name', l: 'Business', h: r => `<div class="strong">${r.Quality === 'yes' ? '<span title="Best-fit (quality) lead" style="color:var(--accent)">★</span> ' : ''}${esc(r['Business Name'])}</div><div class="sub">${r.Stage ? `<span class="tag stage-${esc(String(r.Stage).toLowerCase())}">${esc(r.Stage)}</span> ` : ''}${esc(r.Industry)}${r.Profile && pname[r.Profile] ? ` · <span class="tag">◆ ${esc(pname[r.Profile])}</span>` : ''}</div>` }, { k: 'Country', l: 'Location', h: r => `${esc(r.City)}<div class="sub">${esc(r.Country)}</div>` }, { k: 'Email', l: 'Email', h: r => r.Email ? esc(r.Email) : '<span class="sub">not found</span>' }, { k: 'Best Service', l: 'Best service' }, { k: 'Fit Score', l: 'Fit', num: true, h: r => r['Fit Score'] ? `${esc(r['Fit Score'])}<span class="sub">/10</span>` : '<span class="sub">–</span>' }, { k: 'Status', l: 'Status', h: r => tag(r.Status) }, { k: 'Pitched On', l: 'Emailed' }],
     onRow: r => {
       const d = drawer(r['Business Name'], tag(r.Status) + ' <span class="sub">' + esc(r['Lead ID']) + '</span>', `<label class="f"><span>Change status</span><select id="ns">${statuses.map(s => `<option ${s === r.Status ? 'selected' : ''}>${s}</option>`).join('')}</select><small>Tip: "Do Not Contact" stops all emails to this lead forever. "New" puts it back in the queue.</small></label>
         <label class="f"><span>Email</span><input type="email" id="ne" value="${esc(r.Email)}"></label>
@@ -515,19 +809,31 @@ async function pageLeads(el) {
         toast(`Email sent to ${x.to} from ${x.from}`); closeLayer(); route();
       });
     } });
+  // v2 layout: views, stages and actions in a filter panel on the left; the table gets the rest of the width
+  const headEl = $('.head', el), lg = document.createElement('div'), side = document.createElement('aside'), main = document.createElement('div');
+  lg.className = 'lgrid'; side.className = 'lfilters'; main.className = 'lmain';
+  const sec = (t, nodes) => { const nn = nodes.filter(Boolean); if (!nn.length) return; const w = document.createElement('div'); w.className = 'lfsec'; w.innerHTML = `<div class="lfh">${t}</div>`; nn.forEach(n => w.appendChild(n)); side.appendChild(w); };
+  const kids = [...el.children].filter(c => c !== headEl);
+  sec('View', [headEl && $('.seg', headEl)]);
+  sec('Stage', [kids.find(c => c.classList.contains('stagebar'))]);
+  sec('Actions', [...kids.filter(c => c.classList.contains('ansbar')), headEl && $('a[href="#/import"]', headEl)]);
+  kids.filter(c => c.id === 't').forEach(c => main.appendChild(c));
+  lg.append(side, main); el.appendChild(lg);
 }
 // Interested leads = said yes / showed interest (Hot / Warm), from email, LinkedIn or calls.
 // Qualified leads = confirmed after the call: they want to work with AAVORAA and their requirement is filled in.
 async function pageQualified(el, mode = 'qualified') {
   const all = await api('/leads/qualified'), conf = r => r.Stage === 'Qualified';
   const rows = all.filter(r => mode === 'qualified' ? conf(r) : !conf(r));
-  el.innerHTML = head(mode === 'qualified' ? 'Qualified leads' : 'Interested leads',
+  el.innerHTML = head(mode === 'qualified' ? T().qualified : T().interested,
     mode === 'qualified' ? `Confirmed clients: after the call they want to work with ${esc(BR().name)} and their requirement is filled in. From email, LinkedIn and calls.`
       : 'Hot and warm leads who showed interest (email, LinkedIn, calls). After the call, open one and click <b>✓ Confirm as qualified</b> when they are ready to work with us.') + '<div id="t"></div>';
+  dlBar('qualified', rows.map(r => r['Lead ID']), mode === 'qualified' ? 'the qualified leads' : 'the interested leads');
   if (mode !== 'qualified') {
     // follow-up 1 / 2 to interested leads who went quiet: one per row, or all that are due in one click
     const st = await api('/leads/interested/followup-status').catch(() => ({ job: {}, due: 0 }));
-    const fb = document.createElement('div'); fb.className = 'panel ansbar'; fb.style.marginBottom = '14px';
+    $$('.fubar', el).forEach(x => x.remove()); // a refresh while the page was still loading must not add a second bar
+    const fb = document.createElement('div'); fb.className = 'panel ansbar fubar'; fb.style.marginBottom = '14px';
     fb.innerHTML = `<button class="btn primary" id="fuAll" ${st.due && !(st.job && st.job.running) ? '' : 'disabled'}>⚡ Follow up all due (${st.due})</button><span class="sub">${st.job && st.job.running ? `Sending… ${st.job.done} of ${st.job.total}` : st.job && st.job.last ? 'Last: ' + esc(st.job.last) : 'Follow-up 1 goes 3 quiet days after their last contact, follow-up 2 four days after follow-up 1. Or use the buttons on each row any time.'}</span>`;
     $('#t').before(fb);
     $('#fuAll').onclick = e => { if (!confirm(`Send a follow-up to the ${st.due} interested lead(s) that are due?\n\nThe AI writes each one. Email when we have their address; LinkedIn otherwise.`)) return; busy(e.currentTarget, async () => { const r = await api('/leads/interested/followup-all', { method: 'POST', body: {} }); toast(r.msg); setTimeout(route, 1500); }); };
@@ -536,26 +842,26 @@ async function pageQualified(el, mode = 'qualified') {
       if (!confirm(`Send follow-up ${b.dataset.fu} to ${b.dataset.n}?\n\nThe AI writes it; it goes by email (or on LinkedIn when there is no email).`)) return;
       busy(b, async () => { const r = await api('/leads/qualified/' + encodeURIComponent(b.dataset.id) + '/followup', { method: 'POST', body: { n: Number(b.dataset.fu) } }); toast(r.msg); route(); }); }, true);
   }
-  table($('#t'), { rows, statusKey: 'Lead Score', empty: mode === 'qualified' ? ['No qualified leads yet', 'Confirm an interested lead after the call and it moves here.'] : ['No interested leads yet', 'When someone replies "yes, interested", they appear here.'],
+  qualCards($('#t'), mode, { rows, statusKey: 'Lead Score', empty: mode === 'qualified' ? ['No qualified leads yet', 'Confirm an interested lead after the call and it moves here.'] : ['No interested leads yet', 'When someone replies "yes, interested", they appear here.'],
     cols: [{ k: 'Date Qualified', l: 'Date' }, { k: 'Business Name', l: 'Business', h: r => `<div class="strong">${esc(r['Business Name'] || r['Contact Name'])}</div><div class="sub">${esc(r['Contact Name'])}</div>` }, ...(mode === 'qualified' ? [] : [{ k: 'Follow-up 1 On', l: 'Follow-up', h: r => [1, 2].map(n => r[`Follow-up ${n} On`] ? `<span class="tag green" title="Follow-up ${n} sent">FU${n} ✓ ${esc(String(r[`Follow-up ${n} On`]).slice(5))}</span>` : `<button class="btn sm" data-fu="${n}" data-id="${esc(r['Lead ID'])}" data-n="${esc(r['Business Name'] || r['Contact Name'])}" ${n === 2 && !r['Follow-up 1 On'] ? 'disabled title="Send follow-up 1 first"' : ''}>Follow-up ${n}</button>`).join(' ') }]), { k: 'Source', l: 'Source', h: r => tag(r.Source === 'LinkedIn' ? 'LinkedIn' : 'Email') }, { k: 'Service Needed', l: 'Service needed' }, { k: 'Lead Score', l: 'Score', h: r => tag(r['Lead Score']) }, { k: 'Country', l: 'Country' }, { k: 'Next Step', l: 'Next step' }, { k: 'Owner', l: 'Owner' }, { k: 'Last Contact On', l: 'Last contact', h: r => r['Last Contact On'] ? `${esc(r['Last Contact On'])}<div class="sub">${esc(r['Last Contact By'])}</div>` : '<span class="sub">not yet</span>' }],
     onRow: r => {
-      const d = drawer(r['Business Name'] || r['Contact Name'], tag(r['Lead Score']) + ' ' + tag(r.Source), `<div class="row2"><label class="f"><span>Next step</span><input type="text" id="nx" value="${esc(r['Next Step'])}"></label><label class="f"><span>Owner</span><input type="text" id="ow" value="${esc(r.Owner)}"></label></div>
+      const d = drawer(leadTitle(r), tag(r['Lead Score']) + ' ' + tag(r.Source), `<div class="row2"><label class="f"><span>Next step</span><input type="text" id="nx" value="${esc(r['Next Step'])}"></label><label class="f"><span>Owner</span><input type="text" id="ow" value="${esc(r.Owner)}"></label></div>
         <label class="f"><span>Score</span><select id="sc">${['Hot', 'Warm', 'Cold'].map(s => `<option ${s === r['Lead Score'] ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
         ${conf(r) ? `<div class="field confirmed"><div class="k">✓ Qualified: confirmed by ${esc(r['Confirmed By'] || '-')} on ${esc(r['Confirmed On'] || '-')}</div>
             <div class="sub">Call on ${esc(r['Call Done On'] || '-')} · Service: <b>${esc(r['Service Needed'] || '-')}</b> · Budget: ${esc(r.Budget || '-')} · Timeline: ${esc(r.Timeline || '-')} · Decision maker: ${esc(r['Decision Maker'] || '-')}</div>
             <div class="msg" style="margin-top:6px">${esc(r['Requirement Details'] || '')}</div>
             <button class="btn sm ghost" id="unq" style="margin-top:8px">Move back to interested</button></div>`
-          : `<details class="field confirmbox"><summary class="strong" style="cursor:pointer">✓ Confirm as qualified (after the call)</summary>
+          : `<details class="field confirmbox"><summary class="strong" style="cursor:pointer">${T().summary}</summary>
             <div class="sub" style="margin:6px 0 10px">Fill this in when they are ready to work with ${esc(BR().name)}. The lead then moves to Qualified leads and the team leader gets an email.</div>
-            <label class="switch" style="margin-bottom:12px"><input type="checkbox" id="cfReady"><i></i><span>They want to work with ${esc(BR().name)}</span></label>
-            <div class="row2"><label class="f"><span>Call done on</span><input type="date" id="cfCall" value="${new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)}"></label>
-              <label class="f"><span>Service they want *</span><input type="text" id="cfSvc" value="${esc(r['Service Needed'])}"></label>
-              <label class="f"><span>Budget</span><input type="text" id="cfBud" value="${esc(r.Budget)}"></label>
-              <label class="f"><span>Timeline</span><input type="text" id="cfTime" value="${esc(r.Timeline)}"></label></div>
-            <label class="f"><span>Decision maker (name / role)</span><input type="text" id="cfDm" value="${esc(r['Decision Maker'] || r['Contact Name'])}"></label>
-            <label class="f"><span>Their requirement *</span><textarea id="cfReq" rows="4" placeholder="What exactly they need, from the call">${esc(r['Requirement Details'] || '')}</textarea></label>
+            <label class="switch" style="margin-bottom:12px"><input type="checkbox" id="cfReady"><i></i><span>${esc(T().ready)}</span></label>
+            <div class="row2"><label class="f"><span>${T().callOn}</span><input type="date" id="cfCall" value="${new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)}"></label>
+              <label class="f"><span>${T().svc}</span><input type="text" id="cfSvc" value="${esc(r['Service Needed'])}"></label>
+              <label class="f"><span>${T().budget}</span><input type="text" id="cfBud" value="${esc(r.Budget)}"></label>
+              <label class="f"><span>${T().timeline}</span><input type="text" id="cfTime" value="${esc(r.Timeline)}"></label></div>
+            <label class="f"><span>${T().dm}</span><input type="text" id="cfDm" value="${esc(r['Decision Maker'] || r['Contact Name'])}"></label>
+            <label class="f"><span>${T().req}</span><textarea id="cfReq" rows="4" placeholder="What exactly they need, from the call">${esc(r['Requirement Details'] || '')}</textarea></label>
             <label class="f"><span>Next step</span><input type="text" id="cfNext" value="${esc(r['Next Step'])}" placeholder="e.g. send proposal by Friday"></label>
-            <button class="btn primary" id="cfGo">✓ Confirm as qualified</button></details>`}
+            <button class="btn primary" id="cfGo">${T().confirm}</button></details>`}
         <div class="field"><div class="k">Reply to them</div>
           <div class="seg" style="margin:6px 0" id="ch">${r.LinkedIn ? `<button data-c="linkedin" class="${r.LinkedIn ? 'on' : ''}">in LinkedIn</button>` : ''}<button data-c="email" class="${r.LinkedIn ? '' : 'on'}">✉ Email</button></div>
           <textarea id="lt" rows="3" placeholder="Optional: paste their latest message, so the AI answers it"></textarea>
@@ -604,15 +910,16 @@ async function pageLinkedIn(el) {
   const auto = bot.available && bot.on && bot.signedIn, owner = S.me.role === 'owner';
   const tasks = rows.filter(r => ['To Connect', 'Request Sent', 'Connected', 'Message Sent'].includes(r.Status) || (r['Their Reply'] && r['Suggested Reply'] && !['Interested', 'Not Interested'].includes(r.Status)))
     .sort((a, b) => { const p = r => r['Suggested Reply'] && r.Status === 'Replied' ? 0 : r.Status === 'Connected' ? 1 : r.Status === 'To Connect' ? 2 : 3; return p(a) - p(b) || Number(b['Fit Score'] || 0) - Number(a['Fit Score'] || 0); });
-  el.innerHTML = head('LinkedIn tasks', auto ? 'Connection requests go out automatically. When someone accepts you get a pop-up: send them the first message here.' : 'The agent prepares every message. You send it on LinkedIn and click what happened, about 10 minutes a day (max 15–20 connection requests).', `<div class="seg"><button data-v="tasks" class="${view === 'tasks' ? 'on' : ''}">Today's tasks (${tasks.length})</button><button data-v="all" class="${view === 'all' ? 'on' : ''}">All prospects (${rows.length})</button></div>`) + liBotPanel(bot, owner) + '<div id="limitsBox"></div><div id="t"></div>';
+  el.innerHTML = head('LinkedIn tasks', auto ? 'Connection requests go out automatically. When someone accepts you get a pop-up: send them the first message here.' : 'The agent prepares every message. You send it on LinkedIn and click what happened, about 10 minutes a day (max 15–20 connection requests).', `<div class="seg"><button data-v="tasks" class="${view === 'tasks' ? 'on' : ''}">Today's tasks (${tasks.length})</button><button data-v="all" class="${view === 'all' ? 'on' : ''}">All prospects (${rows.length})</button></div>`) + `<details class="libox"><summary><span class="dot ${bot.available && bot.on && bot.signedIn ? 'on' : 'off'}"></span><b>Auto-connect ${bot.available ? (bot.on ? (bot.signedIn ? 'ON' : 'waiting for sign-in') : 'OFF') : 'not on this PC'}</b>${bot.available ? `<span>Requests today ${fmt(bot.today || 0)}</span><span>This week ${fmt(bot.week || 0)}/${fmt(bot.weekMax || 100)}</span><span>Messages today ${fmt(bot.msgToday || 0)}</span>` : ''}<em>Settings &amp; accounts ▾</em></summary>` + liBotPanel(bot, owner) + '<div id="limitsBox"></div></details><div id="t"></div>';
   liBotWire(bot);
+  dlBar('linkedin', undefined, 'the LinkedIn leads');
   if (S.me.role !== 'linkedin') renderLimits($('#limitsBox'), ['linkedin'], { liToday: bot.today, liWeek: bot.week, liMsg: bot.msgToday });
   $$('.seg button').forEach(b => b.onclick = () => { sessionStorage.setItem('li_view', b.dataset.v); route(); });
   if (view === 'all') return table($('#t'), { rows, statusKey: 'Status', empty: ['No LinkedIn prospects yet', 'The agent adds founders and owners every 12 hours.'],
     cols: [{ k: 'Date Found', l: 'Found' }, { k: 'Name', l: 'Person', h: r => `<div class="strong">${esc(r.Name)}</div><div class="sub">${esc(r.Title)}</div>` }, { k: 'Company', l: 'Company' }, { k: 'Email', l: 'Email', h: r => r.Email ? esc(r.Email) : '<span class="sub">–</span>' }, { k: 'Location', l: 'Location' }, { k: 'Best Service', l: 'Best service' }, { k: 'Fit Score', l: 'Fit', num: true }, { k: 'Status', l: 'Status', h: r => tag(r.Status) }, { k: 'Handled By', l: 'Handled by' }],
     onRow: r => drawer(r.Name, tag(r.Status), fields(r, ['Name'], ['Connection Note', 'First Message', 'Suggested Reply', 'LinkedIn URL'])) });
   if (!tasks.length) { $('#t').innerHTML = '<div class="tablewrap"><div class="empty"><b>All done for now</b>New prospects arrive every 12 hours.</div></div>'; return; }
-  $('#t').innerHTML = `<div class="tasks">${tasks.slice(0, 40).map((r, i) => {
+  const cardHtml = (r, i) => {
     const rep = r['Their Reply'] && r['Suggested Reply'] && r.Status === 'Replied';
     const st = rep ? ['Reply to their message', r['Suggested Reply'], [['Message Sent', 'I replied'], ['Interested', 'They\'re interested ★'], ['Not Interested', 'Not interested']]]
       : r.Status === 'To Connect' ? [/auto-connect skipped/i.test(r.Notes || '') ? '1 · Send connection request – the agent could not send this one' : auto ? '1 · Connection request – the agent sends it automatically (or send it yourself)' : '1 · Send connection request', r['Connection Note'], [['Request Sent', 'Request sent']]]
@@ -624,20 +931,53 @@ async function pageLinkedIn(el) {
       ${rep ? `<div class="sub">They said: “${esc(r['Their Reply'])}”</div>` : ''}
       <div class="sub" style="margin:4px 0">✉ ${r.Email ? `<b>${esc(r.Email)}</b>${r['Email Found How'] ? ' · ' + esc(r['Email Found How']) : ''}` : 'No email yet'} <button class="btn sm ghost" data-email>${r.Email ? 'Change' : 'Add email'}</button></div>
       <textarea class="limsg" rows="4" aria-label="Message (you can edit it)">${esc(st[1] || '')}</textarea>
-      <div class="acts" style="margin-top:8px"><button class="btn sm primary" data-li>in&nbsp; Send on LinkedIn</button><button class="btn sm" data-copy>Copy message</button></div>
-      <div class="sub" style="margin-top:4px">Copies the message and opens their LinkedIn. ${r.Status === 'To Connect' ? 'Click <b>Connect → Add a note</b>, press Ctrl+V, Send.' : 'Click <b>Message</b>, press Ctrl+V, Send.'} Then click what happened below.</div>
+      ${r.Status === 'Request Sent' && !rep ? `<div class="sub" style="margin-top:6px">✓ Request sent${r['Request Sent On'] ? ' on ' + esc(r['Request Sent On']) : ''} with the note above. <b>Nothing to do:</b> when they accept, the agent sends the first message by itself. Click below only if you see it on LinkedIn first.</div>` : `<div class="acts" style="margin-top:8px"><button class="btn sm primary" data-li>in&nbsp; Send on LinkedIn</button><button class="btn sm" data-copy>Copy message</button></div>
+      <div class="sub" style="margin-top:4px">Copies the message and opens their LinkedIn. ${r.Status === 'To Connect' ? 'Click <b>Connect → Add a note</b>, press Ctrl+V, Send.' : 'Click <b>Message</b>, press Ctrl+V, Send.'} Then click what happened below.</div>`}
       <div class="acts">${st[2].map(([v, l]) => `<button class="btn sm" data-set="${v}">${l}</button>`).join('')}<button class="btn sm ghost" data-reply>Paste their reply</button></div>
       <div class="hidden" data-rbox><textarea placeholder="Paste exactly what they wrote on LinkedIn…"></textarea><div class="acts" style="margin-top:8px"><button class="btn sm primary" data-savereply>Save – the agent will suggest a reply</button></div></div></article>`;
-  }).join('')}</div>`;
-  $$('.task').forEach(card => {
-    const r = tasks[+card.dataset.i];
-    $('[data-copy]', card).onclick = () => copy($('.limsg', card).value);
-    $('[data-email]', card).onclick = e => { const v = prompt(`Email address of ${r.Name}:`, r.Email || ''); if (v === null) return; busy(e.currentTarget, async () => { await api('/leads/linkedin/' + encodeURIComponent(r['Lead ID']), { method: 'PATCH', body: { Email: v.trim() } }); toast('Email saved'); route(); }); };
-    $('[data-li]', card).onclick =() => { copy($('.limsg', card).value); if (r['LinkedIn URL']) window.open(r['LinkedIn URL'], '_blank', 'noopener'); else toast('No LinkedIn link saved for this person', true); };
-    $$('[data-set]', card).forEach(b => b.onclick = () => busy(b, async () => { await api('/leads/linkedin/' + encodeURIComponent(r['Lead ID']), { method: 'PATCH', body: { Status: b.dataset.set } }); toast(b.dataset.set === 'Interested' ? 'Great! The team leader is being alerted.' : 'Updated'); route(); }));
+  };
+  const wire = (card, r) => {
+    if ($('[data-copy]', card)) $('[data-copy]', card).onclick = () => copy($('.limsg', card).value);
+    $('[data-email]', card).onclick = e => { const v = prompt(`Email address of ${r.Name}:`, r.Email || ''); if (v === null) return; busy(e.currentTarget, async () => { await api('/leads/linkedin/' + encodeURIComponent(r['Lead ID']), { method: 'PATCH', body: { Email: v.trim() } }); toast('Email saved'); closeLayer(); route(); }); };
+    if ($('[data-li]', card)) $('[data-li]', card).onclick =() => { copy($('.limsg', card).value); if (r['LinkedIn URL']) window.open(r['LinkedIn URL'], '_blank', 'noopener'); else toast('No LinkedIn link saved for this person', true); };
+    $$('[data-set]', card).forEach(b => b.onclick = () => busy(b, async () => { await api('/leads/linkedin/' + encodeURIComponent(r['Lead ID']), { method: 'PATCH', body: { Status: b.dataset.set } }); toast(b.dataset.set === 'Interested' ? 'Great! The team leader is being alerted.' : 'Updated'); closeLayer(); route(); }));
     $('[data-reply]', card).onclick = () => { $('[data-rbox]', card).classList.toggle('hidden'); $('textarea', card).focus(); };
     $('[data-savereply]', card).onclick = e => busy(e.currentTarget, async () => { const t = $('textarea', card).value.trim(); if (!t) throw new Error('Paste their reply first.'); await api('/leads/linkedin/' + encodeURIComponent(r['Lead ID']), { method: 'PATCH', body: { 'Their Reply': t } }); toast('Saved. A suggested reply will appear in a minute.'); setTimeout(route, 1500); });
-  });
+  };
+  // board: one column per step, small cards; a card opens the full message and buttons in a side panel
+  const COLS = [['connect', '1 · To connect', auto ? 'The agent sends these by itself' : 'Send the connection request'], ['waiting', '2 · Waiting to accept', 'Nothing to do'], ['connected', '3 · Accepted', 'First message goes out'], ['messaged', '4 · Waiting for reply', 'Message sent'], ['replied', 'Replied', 'Answer them']];
+  const colOf = r => (r['Their Reply'] && r['Suggested Reply'] && r.Status === 'Replied') ? 'replied' : r.Status === 'To Connect' ? 'connect' : r.Status === 'Request Sent' ? 'waiting' : r.Status === 'Connected' ? 'connected' : 'messaged';
+  // one button per column does the step for everyone in it; "Do everything" runs them all
+  const ready = bot.available && bot.signedIn, nOf = k => tasks.filter(r => colOf(r) === k).length;
+  const ACT = { connect: ['in&nbsp; Connect all', 'connect'], waiting: ['↻ Check who accepted', 'check'], connected: ['✉ Send first message to all', 'send'], messaged: ['↻ Check for replies', 'check'], replied: ['✉ Send all AI replies', 'send'] };
+  const actBtn = k => { const [l, kind] = ACT[k], n = nOf(k), cnt = kind === 'check' ? '' : ` (${n})`; return `<button class="btn sm bact" data-bact="${kind}" ${!ready ? 'disabled title="Sign in to LinkedIn first (Settings &amp; accounts above)"' : kind !== 'check' && !n ? 'disabled title="Nobody in this column"' : ''}>${l}${cnt}</button>`; };
+  $('#t').innerHTML = `<div class="bdo"><button class="btn primary" id="doAll" ${ready ? '' : 'disabled title="Sign in to LinkedIn first"'}>⚡ Do everything</button><span class="sub">Connects everyone waiting, sends every first message and AI reply that is ready, within LinkedIn's safe limits. Checking who accepted and replied runs by itself every few hours, or use the ↻ buttons.</span></div><div class="board">${COLS.map(([k, t, h]) => { const list = tasks.map((r, i) => [r, i]).filter(([r]) => colOf(r) === k); return `<section class="bcol2 ${k}"><header><div><b>${t}</b><div class="sub">${h}</div></div><span class="cnt">${list.length}</span></header><div class="bacts">${actBtn(k)}${k === 'waiting' && nOf('waiting') ? `<button class="btn sm bact" id="accAll">✓ Mark accepted (${nOf('waiting')})</button>` : ''}</div><div class="blist">${list.slice(0, 60).map(([r, i]) => `<button class="bcard" data-i="${i}"><div class="strong">${esc(r.Name)}</div><div class="sub">${esc(r.Title || '')}${r.Company ? ' · ' + esc(r.Company) : ''}</div><div class="bmeta">${r.Location ? `<span>${esc(r.Location)}</span>` : ''}${r['Fit Score'] ? `<span class="fit">Fit ${esc(r['Fit Score'])}</span>` : ''}${k === 'connect' && /auto-connect skipped/i.test(r.Notes || '') ? '<span class="warnp">send it yourself</span>' : ''}${k === 'replied' ? '<span class="warnp">reply waiting</span>' : ''}</div>${k === 'waiting' ? `<span class="qacc" role="button" tabindex="0" data-acc="${i}" title="They accepted on LinkedIn: move them to Accepted (the first message then goes by itself)">✓ They accepted</span>` : ''}</button>`).join('') || '<div class="bempty">Nobody here</div>'}${list.length > 60 ? `<div class="sub" style="padding:8px 4px">+ ${list.length - 60} more in All prospects</div>` : ''}</div></section>`; }).join('')}</div>`;
+  const doAct = async kind => {
+    if (kind === 'connect') { const r = await api('/assistant/confirm', { method: 'POST', body: { name: 'linkedin_connect_now', args: { count: 'all' } } }); return r.text; }
+    if (kind === 'send') return (await api('/linkedin/bot/sendall', { method: 'POST', body: {} })).msg;
+    return (await api('/linkedin/bot/check', { method: 'POST', body: {} })).msg;
+  };
+  const CONF = { connect: n => `Send connection requests to all ${n} people waiting?\n\nThey go out about one a minute, within your daily and weekly limits; the rest go out by themselves on the next days.`, send: n => `Send ${n} prepared LinkedIn message(s) now?\n\nThey go out one by one, 1-2 minutes apart, from the account connected to each person.` };
+  $$('[data-bact]').forEach(b => b.onclick = () => { const kind = b.dataset.bact, n = (b.textContent.match(/\((\d+)\)/) || [])[1]; if (CONF[kind] && !confirm(CONF[kind](n))) return; busy(b, async () => { const m = await doAct(kind); toast(String(m || 'Started').split('\n')[0]); setTimeout(() => { if (location.hash === '#/linkedin' && !typing()) route(); }, 4000); }); });
+  if ($('#doAll')) $('#doAll').onclick = e => { if (!confirm('Do everything on LinkedIn now?\n\n• Send connection requests to everyone waiting\n• Send every first message and AI reply that is ready\n\nAll within LinkedIn\'s safe daily and weekly limits, slowly, like a person.')) return; busy(e.currentTarget, async () => { const out = []; if (nOf('connect')) out.push(await doAct('connect').catch(er => er.message)); if (nOf('connected') + nOf('replied')) out.push(await doAct('send').catch(er => er.message)); if (!out.length) out.push(await doAct('check').catch(er => er.message)); toast(out.map(x => String(x).split('\n')[0]).join(' · ')); setTimeout(() => { if (location.hash === '#/linkedin' && !typing()) route(); }, 4000); }); };
+  // one click on a waiting card: they accepted -> Accepted column (the agent sends the first message)
+  $$('[data-acc]').forEach(x => { const go = e => { e.stopPropagation(); e.preventDefault(); const r = tasks[+x.dataset.acc]; if (x.classList.contains('done')) return; x.textContent = '…'; api('/leads/linkedin/' + encodeURIComponent(r['Lead ID']), { method: 'PATCH', body: { Status: 'Connected' } }).then(() => { x.textContent = '✓ Moved to Accepted'; x.classList.add('done'); toast(r.Name + ' moved to Accepted: the first message goes out by itself.'); setTimeout(() => { if (location.hash === '#/linkedin' && !typing()) route(); }, 1500); }).catch(er => { x.textContent = '✓ They accepted'; toast(er.message, true); }); }; x.onclick = go; x.onkeydown = e => { if (e.key === 'Enter') go(e); }; });
+  if ($('#accAll')) $('#accAll').onclick = () => {
+    const list = tasks.filter(r => colOf(r) === 'waiting');
+    const m = modal(`Mark as accepted (${list.length})`, `<div class="sub" style="margin-bottom:10px">Tick everyone who accepted your request on LinkedIn. They move to <b>Accepted</b> and get their first message from the agent. People who have not accepted yet cannot be messaged, so leave them unticked (or use ↻ Check who accepted, which finds them for you).</div>
+      <label class="accall"><input type="checkbox" id="accSel"> <b>Select all ${list.length}</b></label>
+      <div class="acclist">${list.map((r, i) => `<label class="accrow"><input type="checkbox" data-ai="${i}"><span><b>${esc(r.Name)}</b><small>${esc(r.Title || '')}${r.Company ? ' · ' + esc(r.Company) : ''}${r['Request Sent On'] ? ' · requested ' + esc(r['Request Sent On']) : ''}</small></span></label>`).join('')}</div>`,
+      '<button class="btn primary" id="accGo" disabled>✓ Move 0 to Accepted</button>');
+    const upd = () => { const n = $$('[data-ai]:checked', m).length; $('#accGo', m).disabled = !n; $('#accGo', m).textContent = `✓ Move ${n} to Accepted`; $('#accSel', m).checked = n === list.length; };
+    $('#accSel', m).onchange = e => { $$('[data-ai]', m).forEach(c => c.checked = e.target.checked); upd(); };
+    $$('[data-ai]', m).forEach(c => c.onchange = upd);
+    $('#accGo', m).onclick = e => busy(e.currentTarget, async () => {
+      const pick = $$('[data-ai]:checked', m).map(c => list[+c.dataset.ai]); let ok = 0;
+      for (const r of pick) { await api('/leads/linkedin/' + encodeURIComponent(r['Lead ID']), { method: 'PATCH', body: { Status: 'Connected' } }).then(() => ok++).catch(() => {}); }
+      toast(`${ok} moved to Accepted: the agent sends their first messages by itself (or click "Send first message to all").`); closeLayer(); route();
+    });
+  };
+  $$('.bcard').forEach(b => b.onclick = () => { const r = tasks[+b.dataset.i]; const d = drawer(r.Name, tag(r.Status), cardHtml(r, +b.dataset.i)); const card = $('.task', d); card.classList.add('indrawer'); wire(card, r); });
 }
 
 // LinkedIn auto-connect panel: on/off, LinkedIn sign-in, today's numbers
@@ -701,6 +1041,7 @@ async function pageReplies(el) {
   el.innerHTML = head('Replies from client', 'Everything clients wrote back to us, with their contact links, what they said and what we sent. Answer them from here.',
     `<div class="seg">${canMail ? `<button data-s="gmail" class="${src === 'gmail' ? 'on' : ''}">✉ Gmail (${mailRows.length}${mailRows.some(mailOpen) ? ' · ' + mailRows.filter(mailOpen).length + ' waiting' : ''})</button>` : ''}<button data-s="linkedin" class="${src === 'linkedin' ? 'on' : ''}">in LinkedIn (${liRows.length}${liRows.some(liOpen) ? ' · ' + liRows.filter(liOpen).length + ' waiting' : ''})</button></div>`) + '<div id="sub"></div><div id="t"></div>';
   $$('.head .seg button').forEach(b => b.onclick = () => { sessionStorage.setItem('rp_src', b.dataset.s); route(); });
+  if (src === 'gmail') dlBar('replies', undefined, 'the email replies'); else dlBar('linkedin', undefined, 'the LinkedIn leads');
   return src === 'gmail' ? repliesGmail(mailRows, mailOpen) : repliesLinkedIn(liRows, liOpen);
 }
 
@@ -714,7 +1055,7 @@ function repliesGmail(rows, open) {
   $$('#sub .seg button').forEach(b => b.onclick = () => { sessionStorage.setItem('rp_view', b.dataset.v); route(); });
   if ($('#ansAll')) $('#ansAll').onclick = e => { if (!confirm(`Let the AI write and send an answer to all ${nOpen} waiting replies now?`)) return; busy(e.currentTarget, async () => { const r = await api('/replies/answer-all', { method: 'POST', body: {} }); toast(r.text.split('\n')[0]); route(); }); };
   if (!list.length) { $('#t').innerHTML = `<div class="tablewrap"><div class="empty"><b>${rows.length ? 'Nothing waiting for you' : 'No email replies yet'}</b>${rows.length ? 'The agent has answered everyone. See "All Gmail replies".' : 'When a client answers an email, it appears here within 5 minutes.'}</div></div>`; return; }
-  $('#t').innerHTML = `<div class="tasks">${list.map((r, i) => `<article class="task${r.blocked ? ' blocked' : ''}" data-i="${i}">
+  const art = (r, i) => `<article class="task${r.blocked ? ' blocked' : ''}" data-i="${i}">
       <div class="step">✉ Gmail · ${esc(r['Received On'])} · ${esc(RP_LABEL[r.Category] || r.Category || '')}${r.blocked ? ' · <b>Do not contact</b>' : ''}</div>
       <div class="top"><div><div class="strong">${esc(r['Business Name'] || r.From)}</div>
         <div class="sub">${r['Contact Name'] ? esc(r['Contact Name']) + ' · ' : ''}<a href="mailto:${esc(r.From)}">${esc(r.From)}</a>${r.Inbox ? ' → our inbox ' + esc(r.Inbox) : ''}</div></div>${tag(r['Reply Status'])}</div>
@@ -724,9 +1065,8 @@ function repliesGmail(rows, open) {
       ${r['Our Reply'] ? `<div class="sub">We answered:</div><div class="msg">${esc(r['Our Reply'])}</div>` : ''}
       <textarea placeholder="Write your answer to ${esc(r['Contact Name'] || r.From)}… (your signature is added automatically)" style="margin-top:8px"></textarea>
       ${r.Category === 'automatic' ? '<div class="sub" style="margin-top:6px">Automatic message: usually no answer is needed. You can still write one.</div>' : ''}${`<div class="acts" style="margin-top:8px"><button class="btn sm" data-ai>✨ Write it with AI</button><button class="btn sm primary" data-send>Send reply</button><button class="btn sm" data-copy>Copy their email</button>${r.blocked ? '' : '<button class="btn sm ghost" data-dnc>🚫 Don\'t contact</button>'}</div>`}
-    </article>`).join('')}</div>`;
-  $$('.task').forEach(card => {
-    const r = list[+card.dataset.i];
+    </article>`;
+  const wire = (card, r) => {
     if (!$('[data-send]', card)) return;
     $('[data-copy]', card).onclick = () => copy(r.From);
     if ($('[data-dnc]', card)) $('[data-dnc]', card).onclick = e => busy(e.currentTarget, async () => { if (!confirm(`Never email ${r['Business Name'] || r.From} again?\n\nFollow-ups stop and ${r.From} goes on the Do not contact list.`)) return; const x = await api('/leads/dnc', { method: 'POST', body: { ids: r['Lead ID'] ? [r['Lead ID']] : [], list: r.From } }); toast(x.msg); route(); });
@@ -742,7 +1082,18 @@ function repliesGmail(rows, open) {
       await api('/replies/' + encodeURIComponent(r['Reply ID']) + '/answer', { method: 'POST', body: { text } });
       toast('Reply sent to ' + r.From); route();
     });
-  });
+  };
+  // inbox: the list on the left, the open conversation on the right (the selection survives auto refresh)
+  const when = v => { const d = new Date(String(v || '').replace(' ', 'T')); return isNaN(d) ? esc(v || '') : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+  $('#t').innerHTML = `<div class="inbox"><div class="ilist2">${list.map((r, i) => `<button class="iitem${open(r) ? ' unread' : ''}${r.blocked ? ' muted' : ''}" data-i="${i}"><div class="irow1"><b>${esc(r['Business Name'] || r['Contact Name'] || r.From)}</b><span>${when(r['Received On'])}</span></div><div class="irow2">${esc(r.Subject || '(no subject)')}</div><div class="irow3">${esc(String(r.Summary || r['Their Message'] || '').slice(0, 90))}</div><div class="irow4">${tag(RP_LABEL[r.Category] || r.Category || '')}${open(r) ? '<span class="tag amber">needs answer</span>' : ''}</div></button>`).join('')}</div><div class="ipane" id="ipane"></div></div>`;
+  const pick = i => {
+    S.rpSel = list[i]['Reply ID'];
+    $$('.iitem').forEach(b => b.classList.toggle('on', +b.dataset.i === i));
+    $('#ipane').innerHTML = art(list[i], i); const card = $('#ipane .task'); card.classList.add('inpane'); wire(card, list[i]);
+  };
+  $$('.iitem').forEach(b => b.onclick = () => pick(+b.dataset.i));
+  const keep = list.findIndex(r => r['Reply ID'] === S.rpSel);
+  pick(keep >= 0 ? keep : 0);
 }
 
 function repliesLinkedIn(rows, open) {
@@ -973,7 +1324,8 @@ async function pageSettings(el) {
   el.innerHTML = head('Settings', canEdit ? 'Changes are saved to the Settings tab of your Google Sheet and used on the next run.' : 'Only the owner can change settings.', canEdit ? '<button class="btn primary" id="sv">Save changes</button>' : '') +
     groups.map(g => `<div class="panel" style="margin-bottom:14px"><h2>${g}</h2><div class="desc"></div><div class="row2">${fields.filter(f => f.group === g).map(f => `<label class="f" style="${f.type === 'textarea' ? 'grid-column:1/-1' : ''}"><span>${label(f.key)}</span>${input(f)}${f.help ? `<small>${esc(f.help)}</small>` : ''}</label>`).join('')}</div></div>`).join('');
   $$('.switch input').forEach(i => i.onchange = () => i.nextElementSibling.nextElementSibling.textContent = i.checked ? 'ON' : 'OFF');
-  if (canEdit) { teamSenders(el); brandPanel(el); }
+  { const lb = document.createElement('section'); lb.id = 'limitsBox'; const h = $('#page .head'); if (h) h.after(lb); renderLimits(lb, ['email', 'linkedin', 'whatsapp']); }
+  if (canEdit) { teamSenders(el); brandPanel(el); if (S.me.role === 'owner') $('#page .head').insertAdjacentHTML('afterend', '<div class="notice" style="margin-bottom:14px">Your company, what you sell and the leads you want are set by the <a href="#/onboard"><b>company questionnaire</b></a>. Run it again to change them all at once.</div>'); }
   if ($('#sv')) $('#sv').onclick = e => busy(e.currentTarget, async () => { const b = {}; $$('.panel:not(.tsend) [data-k]').forEach(i => b[i.dataset.k] = i.type === 'checkbox' ? (i.checked ? 'yes' : 'no') : i.value); await api('/settings', { method: 'PUT', body: b }); toast('Settings saved'); });
 }
 
@@ -1005,6 +1357,29 @@ function brandPanel(el) {
   $('#lgB', box).onclick = () => $('#lgF', box).click();
   $('#lgF', box).onchange = e => { const f = e.target.files[0]; if (!f) return; if (f.size > 300000) return toast('Use an image under 300 KB', true); const rd = new FileReader(); rd.onload = async () => { try { await api('/brand/logo', { method: 'POST', body: { dataUrl: rd.result } }); S.state.brand = { ...BR(), logo: rd.result }; toast('Logo saved'); location.reload(); } catch (err) { toast(err.message, true); } }; rd.readAsDataURL(f); };
   if ($('#lgX', box)) $('#lgX', box).onclick = async () => { await api('/brand/logo', { method: 'POST', body: { dataUrl: '' } }); location.reload(); };
+}
+
+/* ------------------------------------------------------------ pitch approvals */
+// With "Send after my approval" the AI writes each first email and it waits here: edit, approve (one, selected or all) or reject.
+async function pageApprovals(el) {
+  const d = await api('/approvals'), can = S.me.role !== 'linkedin';
+  const waiting = d.list.filter(x => x.status === 'Awaiting Approval');
+  el.innerHTML = head('Pitch approvals', d.mode === 'approve' ? 'The AI wrote these first emails for you. Check, edit, then approve: approved pitches go out within the safe daily limit. Rejected leads are not emailed.' : d.mode === 'generate' ? 'Pitching is set to "only write": these pitches are kept here for you to use. Approve any to let the app send it.' : `Pitching is set to "${esc(d.mode)}", so pitches do not wait here. Change it in the company questionnaire or Settings → Agent → Pitch mode.`) + '<div id="t"></div>';
+  if (!d.list.length) { $('#t').innerHTML = '<div class="tablewrap"><div class="empty"><b>Nothing waiting</b>New pitches appear here as the agent writes them (every few minutes during sending hours).</div></div>'; return; }
+  $('#t').innerHTML = (can ? `<div class="panel ansbar" style="margin-bottom:14px"><button class="btn primary" id="apAll">✔ Approve all (${d.list.length}) and send</button><button class="btn" id="apSel" disabled>✔ Approve selected</button><button class="btn ghost" id="rjSel" disabled>✖ Reject selected</button><span class="sub">${waiting.length} waiting for approval</span></div>` : '') +
+    `<div class="tasks">${d.list.map((x, i) => `<article class="task" data-ap="${i}"><div class="step"><label class="chk" style="margin:0"><input type="checkbox" class="apck"> ${esc(x.status)}</label> · fit ${esc(x.fit || '–')} · from ${esc(x.from || '')}</div>
+      <div class="top"><div><div class="strong">${esc(x.business)}</div><div class="sub">${esc([x.contact, x.email, x.city, x.industry].filter(Boolean).join(' · '))}${x.website ? ` · <a href="${esc(x.website)}" target="_blank" rel="noopener">website</a>` : ''}</div></div></div>
+      <input type="text" data-k="subject" value="${esc(x.subject)}" placeholder="Subject" style="margin-top:8px"><textarea data-k="body" rows="7" style="margin-top:6px">${esc(x.body)}</textarea>
+      ${can ? '<div class="acts"><button class="btn sm primary" data-ok>✔ Approve & send</button><button class="btn sm ghost" data-no>✖ Reject</button></div>' : ''}</article>`).join('')}</div>`;
+  const edits = () => Object.fromEntries($$('[data-ap]').map(c => [d.list[+c.dataset.ap].id, { subject: $('[data-k="subject"]', c).value, body: $('[data-k="body"]', c).value }]));
+  const sel = () => $$('[data-ap]').filter(c => $('.apck', c).checked).map(c => d.list[+c.dataset.ap].id);
+  const go = (btn, ids, action) => busy(btn, async () => { const r = await api('/approvals', { method: 'POST', body: { ids, action, edits: edits(), sendNow: action !== 'reject' } }); toast(r.msg); route(); });
+  const upd = () => { const n = sel().length; if ($('#apSel')) { $('#apSel').disabled = $('#rjSel').disabled = !n; $('#apSel').textContent = `✔ Approve selected (${n})`; $('#rjSel').textContent = `✖ Reject selected (${n})`; } };
+  $$('.apck').forEach(c => c.onchange = upd);
+  if ($('#apAll')) $('#apAll').onclick = e => { if (!confirm(`Approve and send all ${d.list.length} pitch(es)?\n\nThey go out one by one within today's sending limit; your edits are kept.`)) return; go(e.currentTarget, d.list.map(x => x.id), 'approve'); };
+  if ($('#apSel')) $('#apSel').onclick = e => go(e.currentTarget, sel(), 'approve');
+  if ($('#rjSel')) $('#rjSel').onclick = e => { if (confirm('Reject these pitches? Those leads will not be emailed.')) go(e.currentTarget, sel(), 'reject'); };
+  $$('[data-ap]').forEach(c => { const id = d.list[+c.dataset.ap].id; if (!$('[data-ok]', c)) return; $('[data-ok]', c).onclick = e => go(e.currentTarget, [id], 'approve'); $('[data-no]', c).onclick = e => go(e.currentTarget, [id], 'reject'); });
 }
 
 /* ------------------------------------------------------------ products & services (business profiles) */
@@ -1096,7 +1471,7 @@ async function pageActivity(el) {
   const d = await api('/agent'); const owner = S.me.role === 'owner';
   const when = s => s ? new Date(s).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '–';
   el.innerHTML = head('Agent activity', 'What the agent is doing. It runs by itself; "Run now" is only for testing.', '<button class="btn" id="rf">Refresh</button>') +
-    `<div class="tablewrap" style="margin-bottom:14px"><table><thead><tr><th>Job</th><th>Last run</th><th>Next run</th><th>Last result</th>${owner ? '<th></th>' : ''}</tr></thead><tbody>${d.jobs.map(j => `<tr><td class="strong">${esc(j.name)} ${j.running ? '<span class="spin" style="color:var(--gold)"></span>' : ''}</td><td>${when(j.lastRun)}</td><td>${j.nextRun === 'daily 20:30' ? 'Daily 8:30 PM' : when(j.nextRun)}</td><td style="white-space:normal;max-width:420px">${j.result ? `<span style="color:${j.result.ok ? 'var(--muted)' : 'var(--red)'}">${esc(j.result.msg)}</span>` : '<span class="sub">–</span>'}</td>${owner ? `<td><button class="btn sm" data-run="${j.id}" ${j.running ? 'disabled' : ''}>Run now</button></td>` : ''}</tr>`).join('')}</tbody></table></div>
+    `<div class="tablewrap" style="margin-bottom:14px"><table><thead><tr><th>Job</th><th>Last run</th><th>Next run</th><th>Last result</th>${owner ? '<th></th>' : ''}</tr></thead><tbody>${d.jobs.map(j => `<tr><td class="strong" style="white-space:normal;min-width:200px;max-width:320px">${esc(j.name)} ${j.running ? '<span class="spin" style="color:var(--gold)"></span>' : ''}</td><td>${when(j.lastRun)}</td><td>${j.nextRun === 'daily 20:30' ? 'Daily 8:30 PM' : /^\d{4}-\d\d-\d\dT/.test(String(j.nextRun || '')) ? when(j.nextRun) : esc(String(j.nextRun || '–').replace(/^./, c => c.toUpperCase()))}</td><td style="white-space:normal;max-width:420px">${j.result ? `<span style="color:${j.result.ok ? 'var(--muted)' : 'var(--red)'}">${esc(j.result.msg)}</span>` : '<span class="sub">–</span>'}</td>${owner ? `<td><button class="btn sm" data-run="${j.id}" ${j.running ? 'disabled' : ''}>Run now</button></td>` : ''}</tr>`).join('')}</tbody></table></div>
     ${d.desktop && owner ? `<div class="panel" style="margin-bottom:14px;display:flex;align-items:center;gap:14px"><div style="flex:1"><h2>Start with Windows</h2><div class="desc" style="margin:0">Opens the agent quietly in the background every time this PC starts, so it never misses a day.</div></div><label class="switch"><input type="checkbox" id="as" ${d.autoStart ? 'checked' : ''}><i></i></label></div>` : ''}
     <div class="panel"><h2>Activity log</h2><div class="desc">Latest first</div><div class="log">${d.logs.length ? d.logs.map(l => `<div class="${l.level === 'error' ? 'err' : l.level === 'warn' ? 'warn' : ''}"><span>${when(l.at)}</span><span>${esc(l.job)}</span><span>${esc(l.msg)}</span></div>`).join('') : '<span class="sub">Nothing yet.</span>'}</div></div>`;
   $('#rf').onclick = () => route();
@@ -1252,5 +1627,7 @@ async function pageAccount(el) {
   $('#sv').onclick = e => busy(e.currentTarget, async () => { await api('/me/password', { method: 'POST', body: { current: $('#c').value, next: $('#n').value } }); toast('Password changed'); $('#c').value = $('#n').value = ''; });
 }
 
+// the app opens on the page you were on last time
+try { const last = localStorage.getItem('aav_last_page'); if (!location.hash && last && PAGES[last] && !PAGES[last].hidden) history.replaceState(null, '', '#/' + last); } catch (e) {}
 route();
 setInterval(() => { const p = location.hash.replace(/^#\/?/, '') || 'dashboard'; if (S.me && ['dashboard', 'activity'].includes(p) && !document.querySelector('#scrim') && !typing()) route(); }, 120000);

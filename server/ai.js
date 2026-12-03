@@ -336,7 +336,7 @@ const P = {
     return `You are a senior sales researcher at ${s.COMPANY}${s.COMPANY_DESCRIPTION ? ', ' + s.COMPANY_DESCRIPTION : ''}.
 ${sells(s)}: ${s.SERVICES}.${s.OFFER_DETAILS ? '\nAbout our offer: ' + String(s.OFFER_DETAILS).slice(0, 600) : ''}${s.IDEAL_CUSTOMER ? '\nOur ideal customer: ' + s.IDEAL_CUSTOMER : ''}
 
-Study this business honestly and decide whether and how our offer would genuinely help them (as a customer of our products or services).
+Study this business honestly and decide whether and how our offer would genuinely help them (as a customer of our products or services).${s.EXTRA_INSTRUCTIONS ? '\nAlso always follow this: ' + String(s.EXTRA_INSTRUCTIONS).slice(0, 600) : ''}
 Business: ${L.name}
 Category: ${L.category}
 Location: ${L.city} ${L.country}
@@ -346,7 +346,7 @@ Automatic website checks: ${JSON.stringify(L.checks)}
 Website text (first part): [[[${L.siteText}]]]
 
 Return ONLY a JSON object:
-{"fit_score": number 1-10 for how likely they need AND can afford our offer,
+{"fit_score": number 1-10 for how likely they need AND can afford our offer (1-2 if they sell the same as we do, i.e. a competitor, or are a large, well-established company or chain that clearly does not need us; highest for new or growing businesses whose website, online presence or marketing is missing, outdated or weak),
  "best_service": "the ONE most relevant product or service from our list",
  "website_issues": "2-3 short, specific, polite observations separated by ' ; ' (based only on the data above)",
  "pitch_angle": "one sentence: the specific opportunity we would mention to them",
@@ -356,15 +356,15 @@ Return ONLY a JSON object:
  "language": "main language of the website, e.g. English",
  "is_real_business": true or false}`;
   },
-  email(s, lead, stage, tpl) {
+  email(s, lead, stage, tpl, subjectRule) {
     s = withProfile(s, lead);
     const L = lead;
     const base = `${who(s)}\n${rules(s)} ${langRule(s, L)}\n\nLead:\nBusiness: ${L['Business Name']}\nContact name: ${L['Contact Name'] || 'unknown, so greet with "Hi there" or "Hi ' + L['Business Name'] + ' team"'}\nIndustry: ${L.Industry} | Location: ${L.City} ${L.Country}\nWebsite: ${L.Website}\nWhat we noticed: ${L['Website Issues'] || 'not analysed'}\nWhat they already have: ${L['What They Have'] || 'unknown'}\nWhat they most likely need (our AI agent's analysis): ${L['What They Need'] || 'unknown'}\nBest service for them: ${L['Best Service'] || 'choose the most relevant one from our services'}\nOpportunity: ${L['Pitch Angle'] || ''}`;
     let task;
-    if (stage === 0) task = `Write the FIRST cold email (70-120 words). Open with one specific, genuine observation about their business. In one or two sentences explain how the best product or service could help them. End with a soft, low-pressure question${s.CTA ? ` that offers our next step (${s.CTA})` : ', for example offering a free short audit or a 15-minute call'}. Final line exactly: "If this isn't relevant, just reply 'no' and I won't email again."\nSubject: 2-6 words, mostly lowercase, personal, no clickbait.`;
+    if (stage === 0) task = `Write the FIRST cold email (70-120 words). Open with one specific, genuine observation about their business. In one or two sentences explain how the best product or service could help them. End with a soft, low-pressure question${s.CTA ? ` that offers our next step (${s.CTA})` : ', for example offering a free short audit or a 15-minute call'}. ${{ detailed: 'Make it 120-180 words with 2-3 specific benefits.', problem: 'Structure: one likely problem they have, how we solve it, the next step.', question: 'Open with a short, relevant question about their business.' }[String(s.PITCH_FORMAT || 'short')] || ''}${s.TARGET_TITLES ? ` Write for a decision-maker (${String(s.TARGET_TITLES).split(',').slice(0, 3).join(', ')}).` : ''} Final line exactly: "If this isn't relevant, just reply 'no' and I won't email again."\n${subjectRule || 'Subject: 2-6 words, mostly lowercase, personal, no clickbait.'}`;
     else if (stage === 1) task = `Our first email (subject "${L['Email Subject']}") got no reply. Write a short, friendly FOLLOW-UP (40-70 words) that adds one new useful idea or quick tip related to the best service. No guilt-tripping. End with a simple yes/no question. Subject must be "".`;
     else task = `Two emails got no reply. Write a final, polite closing email (30-50 words): respect their time, say this is the last note, leave the door open. No pressure. Subject must be "".`;
-    if (tpl) task += `\n\nUse this TEMPLATE as the base. Keep its structure, intent and key sentences; fill every {{placeholder}} with real details; personalise lightly so it sounds natural for this lead; keep it about the same length.\nTemplate subject: ${tpl.Subject || '(none)'}\nTemplate body:\n[[[${tpl.Body}]]]`;
+    if (tpl) task += `\n\nUse this TEMPLATE as the base. Keep its structure, intent and key sentences; fill every {{placeholder}} with real details; personalise lightly so it sounds natural for this lead; keep it about the same length.\nTemplate subject: ${tpl.Subject || '(none)'}\nTemplate body:\n[[[${tpl.Body}]]]${stage === 0 && subjectRule ? `\nDo NOT reuse the template subject: write a new one. ${subjectRule}` : ''}`;
     return `${base}\n\n${task}\nReturn ONLY JSON: {"subject": "...", "body": "..."}`;
   },
   reply(s, d, tpl) {
@@ -379,7 +379,7 @@ Return ONLY a JSON object:
     return `${who(s)}\nWe found this person on LinkedIn (from Google):\nName: ${p.name}\nHeadline: ${p.title}\nCompany: ${p.company}\nSearch: ${p.industry} in ${p.location}\nSnippet: ${p.snippet}\n\n${rules(s)}\n` +
       (noteTpl ? `Base the connection note on this template: [[[${noteTpl.Body}]]]\n` : '') +
       (msgTpl ? `Base the first message on this template: [[[${msgTpl.Body}]]]\n` : '') +
-      `Return ONLY JSON:\n{"fit_score": 1-10, "best_service": "one service from our list",\n "connection_note": "LinkedIn connection request note, max 250 characters, friendly, mentions something specific about them, NO selling",\n "first_message": "message to send after they accept, 50-90 words, gives one useful idea related to the best service, ends with a soft question"}`;
+      `Return ONLY JSON:\n{"fit_score": 1-10 (how likely their business needs our offer: 1-2 for a competitor, an investor, an accelerator or a large established company; highest for a new or growing small business with a weak online presence), "best_service": "one service from our list",\n "connection_note": "LinkedIn connection request note, max 250 characters, friendly, mentions something specific about them, NO selling",\n "first_message": "message to send after they accept, 50-90 words, gives one useful idea related to the best service, ends with a soft question"}`;
   },
   whatsappReply(s, r, chat, latest) {
     s = withProfile(s, r);
@@ -423,6 +423,25 @@ function mockAI(prompt) {
 }
 
 
+// Read a document (PDF / image / text) with Gemini and return its JSON answer (company brochure, profile)
+async function readDocument(b64, mime, prompt) {
+  if (process.env.AAVORAA_MOCK === '1') return { products: 'Mock product from the brochure', details: 'Fact from the brochure', audience: 'Small businesses' };
+  if (!b64) throw new Error('Choose a file first.');
+  if (b64.length > 14e6) throw new Error('The file is too big: use a PDF under 10 MB.');
+  const key = config.get().geminiKey;
+  if (!key) throw new AIUnavailable('Reading a brochure needs the free Gemini key (Connections page).', 'nokey');
+  const chain = await modelChain(key, 'auto');
+  const use = chain.find(m => !isGemma(m) && !blockedModel(m));
+  if (!use) throw new AIUnavailable('The free AI is used up for today. Try again tomorrow.', 'quota');
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(use) + ':generateContent', { method: 'POST', signal: AbortSignal.timeout(90000),
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: String(mime || 'application/pdf').split(';')[0], data: b64 } }] }], generationConfig: { temperature: 0.2, responseMimeType: 'application/json' } }) });
+  const j = await r.json().catch(() => ({})); today().used++; saveUsage(); meter.add('ai', 'requests'); meter.add('ai', 'tokens', (j.usageMetadata || {}).totalTokenCount || 0);
+  if (!r.ok) throw new Error('AI: ' + ((j.error && j.error.message) || r.status));
+  const t = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('');
+  try { return JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1)); } catch (e) { throw new Error('The AI could not read this file. Try a PDF with text (not only pictures).'); }
+}
+
 // Speech to text for the assistant's microphone: free Gemini (audio in), or OpenAI's transcription when ChatGPT is chosen.
 async function transcribe(b64, mime) {
   if (process.env.AAVORAA_MOCK === '1') return 'show today numbers';
@@ -449,4 +468,4 @@ async function transcribe(b64, mime) {
   return ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('').trim();
 }
 
-module.exports = { setProfiles, profiles, withProfile, overlay, who, setProblemHandler: fn => { onProblem = fn; }, aiProblem: () => (oaOk() ? '' : oaBroken.why), transcribe, gemini, askAI: gemini, currentModel, bestModel, P, clean, fill, leadVars, firstName, AIUnavailable, aiUnavailable, canUse, aiStatus, setDailyLimit, configure, provider, aiName };
+module.exports = { readDocument, setProfiles, profiles, withProfile, overlay, who, setProblemHandler: fn => { onProblem = fn; }, aiProblem: () => (oaOk() ? '' : oaBroken.why), transcribe, gemini, askAI: gemini, currentModel, bestModel, P, clean, fill, leadVars, firstName, AIUnavailable, aiUnavailable, canUse, aiStatus, setDailyLimit, configure, provider, aiName };

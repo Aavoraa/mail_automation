@@ -3,8 +3,9 @@
 (function () {
   const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   // --- background orbs + particle canvas
-  for (const c of ['a', 'b']) { const o = document.createElement('div'); o.className = 'orb ' + c; document.body.prepend(o); }
-  if (!reduce) {
+  const calm = true; // bright SaaS theme: no particle background
+  if (!calm) for (const c of ['a', 'b']) { const o = document.createElement('div'); o.className = 'orb ' + c; document.body.prepend(o); }
+  if (!reduce && !calm) {
     const cv = document.createElement('canvas'); cv.id = 'fx'; document.body.prepend(cv);
     const ctx = cv.getContext('2d'); const RGB = (getComputedStyle(document.documentElement).getPropertyValue('--fx') || '242,209,139').trim(); let W = 0, H = 0, dpr = Math.min(2, window.devicePixelRatio || 1), mx = -9999, my = -9999;
     const N = Math.round(Math.min(70, (innerWidth * innerHeight) / 26000));
@@ -39,7 +40,7 @@
   const el = document.createElement('div'); el.id = 'intro'; el.setAttribute('aria-hidden', 'true');
   const letters = 'ΛΛVORΛΛ'.split('').map((c, i) => `<span style="animation-delay:${.9 + i * .08}s">${c}</span>`).join('');
   const sparks = Array.from({ length: 18 }, (_, i) => { const ang = i / 18 * 6.283, r = 130 + Math.random() * 60; return `<i class="sparkle" style="--dx:${Math.cos(ang) * r}px;--dy:${Math.sin(ang) * r}px;animation-delay:${1.1 + Math.random() * .4}s"></i>`; }).join('');
-  el.innerHTML = `<div class="stage"><svg class="ring" viewBox="0 0 250 250"><defs><linearGradient id="ig" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a33a55"/><stop offset=".5" stop-color="#7a1f35"/><stop offset="1" stop-color="#8f9c8c"/></linearGradient></defs><circle cx="125" cy="125" r="120"/></svg>${sparks}<img src="/logo-mark.png" alt=""><div class="wm">${letters}</div><div class="tl">BEYOND POSSIBILITIES</div></div>`;
+  el.innerHTML = `<div class="stage"><svg class="ring" viewBox="0 0 250 250"><defs><linearGradient id="ig" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e8c47a"/><stop offset=".5" stop-color="#b8862f"/><stop offset="1" stop-color="#8a5a1c"/></linearGradient></defs><circle cx="125" cy="125" r="120"/></svg>${sparks}<img src="/logo-mark.png" alt=""><div class="wm">${letters}</div><div class="tl">BEYOND POSSIBILITIES</div></div>`;
   document.body.appendChild(el);
   const done = () => { el.classList.add('out'); setTimeout(() => el.remove(), 800); };
   el.onclick = done; setTimeout(done, 3400);

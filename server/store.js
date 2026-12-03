@@ -65,13 +65,17 @@ class SheetStore {
   }
   // default settings and templates (both storages)
   async seedDefaults() {
+    const NEUTRAL_TEMPLATES = DEFAULT_TEMPLATES.map(t => t.Stage === 'First email' ? { ...t, Name: 'Introduction', Subject: t.Subject || '', Body: 'Hi {{first_name}},\n\nI\'m {{sender}} from {{company}}. {{opportunity}}\n\nI think {{business}} could like our {{service}}. Would you be open to a quick chat, or shall I send the details?' } : t);
     const settings = await this.read('Settings', true);
     const keys = new Set(settings.map(r => r.Key));
     const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-    const newRows = SETTINGS.filter(s => !keys.has(s[0])).map(s => ({ Key: s[0], Value: s[0] === 'START_DATE' ? today : s[1], 'What it means': s[2] }));
+    // another business account (not the first one): never start with AAVORAA's company, offer and targets
+    const other = global.__AAV_WS__ && global.__AAV_WS__.id !== 'main';
+    const OWN = ['REPORT_EMAILS', 'COMPANY', 'WEBSITE', 'TAGLINE', 'SERVICES', 'INDUSTRIES', 'CITIES', 'SENDER_NAME', 'SENDER_TITLE', 'COMPANY_DESCRIPTION', 'COMPANY_ADDRESS', 'TEAM_LEADER_NAME', 'TEAM_LEADER_EMAIL', 'TEAM_LEADER_LINKEDIN', 'BOOKING_LINK'];
+    const newRows = SETTINGS.filter(s => !keys.has(s[0])).map(s => ({ Key: s[0], Value: s[0] === 'START_DATE' ? today : other && OWN.includes(s[0]) ? (s[0] === 'COMPANY' ? global.__AAV_WS__.name : '') : s[1], 'What it means': s[2] }));
     if (newRows.length) await this.append('Settings', newRows);
     const tpl = await this.read('Templates', true);
-    if (!tpl.length) await this.append('Templates', DEFAULT_TEMPLATES.map((t, i) => ({ 'Template ID': 'T' + (i + 1), ...t, 'Created By': 'system', 'Updated On': today })));
+    if (!tpl.length) await this.append('Templates', (other ? NEUTRAL_TEMPLATES : DEFAULT_TEMPLATES).map((t, i) => ({ 'Template ID': 'T' + (i + 1), ...t, 'Created By': 'system', 'Updated On': today })));
     this.cache = {};
   }
 
