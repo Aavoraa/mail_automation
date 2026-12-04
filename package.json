@@ -1,7 +1,7 @@
 {
   "name": "aavoraa-lead-agent",
   "productName": "AAVORAA Lead Agent",
-  "version": "2.6.6",
+  "version": "2.6.7",
   "description": "LeadPilot AI - finds, pitches, follows up and qualifies leads",
   "main": "main.js",
   "author": "AAVORAA",

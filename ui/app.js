@@ -701,6 +701,8 @@ function qualCards(el, mode, { rows, empty, onRow }) {
   draw();
 }
 function table(el, { rows, cols, statusKey, statusOptions, search = true, onRow, empty, extra = '' }) {
+  // page by page (100 rows a page): every row can be reached, however long the list, and big lists stay fast
+  const PER = 100; let page = 0;
   let sort = { k: null, d: -1 }, q = (search && S.globalQ ? S.globalQ.toLowerCase() : ''), st = '';
   const gq0 = search ? (S.globalQ || '') : ''; if (search) S.globalQ = '';
   el.innerHTML = `<div class="toolbar">${search ? '<input type="search" id="q" placeholder="Search name, company, country, service…">' : ''}
@@ -710,14 +712,16 @@ function table(el, { rows, cols, statusKey, statusOptions, search = true, onRow,
     if (st) r = r.filter(x => x[statusKey] === st);
     if (q) r = r.filter(x => Object.values(x).join(' ').toLowerCase().includes(q));
     if (sort.k) { const c = cols.find(c => c.k === sort.k); r = r.slice().sort((a, b) => (c.num ? (Number(a[sort.k] || 0) - Number(b[sort.k] || 0)) : String(a[sort.k] || '').localeCompare(String(b[sort.k] || ''))) * sort.d); }
-    $('#cnt', el).textContent = `${r.length} shown`;
+    const pages = Math.max(1, Math.ceil(r.length / PER)); page = Math.min(Math.max(0, page), pages - 1); const from = page * PER;
+    $('#cnt', el).textContent = r.length > PER ? `${from + 1}-${Math.min(r.length, from + PER)} of ${r.length}` : `${r.length} shown`;
     if (!r.length) { $('#tb', el).innerHTML = `<div class="tablewrap"><div class="empty"><b>${q || st ? 'Nothing matches' : empty[0]}</b>${q || st ? 'Try a different search or clear the filter.' : empty[1]}</div></div>`; return; }
-    $('#tb', el).innerHTML = `<div class="tablewrap"><table><thead><tr>${cols.map(c => `<th data-k="${esc(c.k)}">${c.l}${sort.k === c.k ? `<span class="arr">${sort.d > 0 ? '↑' : '↓'}</span>` : ''}</th>`).join('')}</tr></thead><tbody>${r.slice(0, 1000).map((x, i) => `<tr class="click" data-i="${i}" tabindex="0">${cols.map(c => `<td>${c.h ? c.h(x) : (esc(x[c.k]) || '<span class="sub">–</span>')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-    $$('th', el).forEach(th => th.onclick = () => { sort = { k: th.dataset.k, d: sort.k === th.dataset.k ? -sort.d : -1 }; draw(); });
+    $('#tb', el).innerHTML = `<div class="tablewrap"><table><thead><tr>${cols.map(c => `<th data-k="${esc(c.k)}">${c.l}${sort.k === c.k ? `<span class="arr">${sort.d > 0 ? '↑' : '↓'}</span>` : ''}</th>`).join('')}</tr></thead><tbody>${r.slice(from, from + PER).map((x, i) => `<tr class="click" data-i="${from + i}" tabindex="0">${cols.map(c => `<td>${c.h ? c.h(x) : (esc(x[c.k]) || '<span class="sub">–</span>')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${pages > 1 ? `<div class="pager"><button class="btn sm" data-pg="0" ${page ? '' : 'disabled'}>« First</button><button class="btn sm" data-pg="${page - 1}" ${page ? '' : 'disabled'}>‹ Newer</button><span>Page <b>${page + 1}</b> of ${pages}</span><button class="btn sm" data-pg="${page + 1}" ${page < pages - 1 ? '' : 'disabled'}>Older ›</button><button class="btn sm" data-pg="${pages - 1}" ${page < pages - 1 ? '' : 'disabled'}>Last »</button></div>` : ''}`;
+    $$('[data-pg]', el).forEach(b => b.onclick = () => { page = +b.dataset.pg; draw(); const w = $('.tablewrap', el); if (w) { w.scrollTop = 0; w.scrollIntoView({ block: 'nearest' }); } });
+    $$('th', el).forEach(th => th.onclick = () => { sort = { k: th.dataset.k, d: sort.k === th.dataset.k ? -sort.d : -1 }; page = 0; draw(); });
     $$('tbody tr', el).forEach(tr => { const open = () => onRow && onRow(r[+tr.dataset.i]); tr.onclick = open; tr.onkeydown = e => { if (e.key === 'Enter') open(); }; });
   };
-  if ($('#q', el)) { $('#q', el).value = gq0; $('#q', el).oninput = e => { q = e.target.value.trim().toLowerCase(); draw(); }; }
-  if ($('#st', el)) $('#st', el).onchange = e => { st = e.target.value; draw(); };
+  if ($('#q', el)) { $('#q', el).value = gq0; $('#q', el).oninput = e => { q = e.target.value.trim().toLowerCase(); page = 0; draw(); }; }
+  if ($('#st', el)) $('#st', el).onchange = e => { st = e.target.value; page = 0; draw(); };
   draw();
 }
 let lastFocus = null;

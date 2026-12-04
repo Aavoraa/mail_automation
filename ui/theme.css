@@ -540,3 +540,8 @@ tbody td{font-size:14.5px!important;padding:13px 14px!important}
 .accrow span{display:flex;flex-direction:column}
 .accrow small{color:var(--faint);font-size:12.5px}
 .accall input,.accrow input{width:18px;height:18px;margin-top:2px;accent-color:#16794a}
+
+/* table pages: First / Newer / Page x of y / Older / Last */
+.pager{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:12px 0 4px;font-size:14px;color:var(--muted,#6a5c40)}
+.pager b{color:var(--ink,#1c160b)}
+.pager .btn[disabled]{opacity:.45;cursor:default}
