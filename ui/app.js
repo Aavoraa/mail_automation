@@ -289,10 +289,23 @@ async function downloadLeads(list, ids, format = 'xlsx') {
 // a "Download" button with a small menu: this list (Excel / CSV), or every list in one Excel file
 function dlBar(list, ids, label = 'this list') {
   const w = document.createElement('div'); w.className = 'dlbar';
-  w.innerHTML = `<button class="btn ghost" data-dl="xlsx" title="Excel file of ${esc(label)}${ids ? ' (the rows shown here)' : ''}">⬇ Download Excel</button><button class="btn ghost" data-dl="csv" title="CSV file of ${esc(label)}${ids ? ' (the rows shown here)' : ''}">CSV</button>${S.me && S.me.role !== 'linkedin' ? '<button class="btn ghost" data-dl="all" title="One Excel file with every list: email leads, interested & qualified, LinkedIn and replies">⬇ All leads</button>' : ''}`;
+  w.innerHTML = `<button class="btn ghost" data-dl="xlsx" title="Excel file of ${esc(label)}${ids ? ' (the rows shown here)' : ''}">⬇ Download Excel</button><button class="btn ghost" data-dl="csv" title="CSV file of ${esc(label)}${ids ? ' (the rows shown here)' : ''}">CSV</button>${S.me && S.me.role !== 'linkedin' ? '<button class="btn ghost" data-dl="all" title="One Excel file with every list: email leads, interested & qualified, LinkedIn and replies">⬇ All leads</button><button class="btn ghost" id="bkBtn" title="Every lead is saved on this computer every day">🗄 Backups</button>' : ''}`;
   w.querySelectorAll('[data-dl]').forEach(bt => bt.onclick = () => busy(bt, () => bt.dataset.dl === 'all' ? downloadLeads('all') : downloadLeads(list, ids, bt.dataset.dl)));
+  const bk = w.querySelector('#bkBtn'); if (bk) bk.onclick = () => busy(bk, backupsModal);
   const h = document.querySelector('#page .head h1'); if (h) h.after(w);
   return w;
+}
+// lead backups: one Excel file with every lead, saved on this computer every day (the last 60 days are kept)
+async function backupsModal() {
+  const b = await api('/backup');
+  const m = modal('Lead backups', `<div class="sub" style="margin-bottom:10px">${b.on ? 'Every day the app saves <b>one Excel file with all your leads</b> (email leads, LinkedIn, interested &amp; qualified, replies) on this computer. Old leads are never lost, even if the online database has a problem. The last 60 days are kept.' : '<b>Automatic backup is off</b> (Settings → AUTO_BACKUP). You can still back up now.'}</div>
+    <div class="field"><div class="k">Folder</div><div class="v">${esc(b.dir)}</div></div>
+    ${b.last ? `<div class="field"><div class="k">Last backup</div><div class="v">${esc(new Date(b.last).toLocaleString())} · ${fmt(b.rows)} rows</div></div>` : ''}
+    ${b.error ? `<div class="field"><div class="k">Problem</div><div class="v" style="color:#c0392b">${esc(b.error)}</div></div>` : ''}
+    <div class="field"><div class="k">Saved files</div><div class="v">${b.files.length ? b.files.map(f => esc(f)).join('<br>') : 'None yet: the first one is saved a few minutes after the app starts.'}</div></div>`,
+    '<button class="btn" id="bkOpen">📂 Open folder</button><button class="btn primary" id="bkNow">🗄 Back up now</button>');
+  $('#bkOpen', m).onclick = e => busy(e.currentTarget, async () => { await api('/backup/open', { method: 'POST' }); });
+  $('#bkNow', m).onclick = e => busy(e.currentTarget, async () => { const r = await api('/backup/run', { method: 'POST' }); toast(r.msg); backupsModal(); });
 }
 function head(title, sub, actions = '') { return `<div class="head"><h1>${title}</h1>${actions}${sub ? `<div class="sub">${sub}</div>` : ''}</div>`; }
 
@@ -1038,7 +1051,7 @@ const RP_LABEL = { new: 'New reply', automatic: 'Automatic message', interested:
 async function pageReplies(el) {
   const canMail = S.me.role !== 'linkedin';
   const [mailRows, liAll] = await Promise.all([canMail ? api('/replies') : [], api('/leads/linkedin')]);
-  const liRows = liAll.filter(r => String(r['Their Reply'] || '').trim());
+  const liRows = liAll.filter(liReplied);
   const src = canMail ? (sessionStorage.getItem('rp_src') || 'gmail') : 'linkedin';
   const mailOpen = r => /please answer|Not sent/i.test(r['Reply Status'] || '');
   const liOpen = r => r.Status === 'Replied';
@@ -1046,14 +1059,34 @@ async function pageReplies(el) {
     `<div class="seg">${canMail ? `<button data-s="gmail" class="${src === 'gmail' ? 'on' : ''}">✉ Gmail (${mailRows.length}${mailRows.some(mailOpen) ? ' · ' + mailRows.filter(mailOpen).length + ' waiting' : ''})</button>` : ''}<button data-s="linkedin" class="${src === 'linkedin' ? 'on' : ''}">in LinkedIn (${liRows.length}${liRows.some(liOpen) ? ' · ' + liRows.filter(liOpen).length + ' waiting' : ''})</button></div>`) + '<div id="sub"></div><div id="t"></div>';
   $$('.head .seg button').forEach(b => b.onclick = () => { sessionStorage.setItem('rp_src', b.dataset.s); route(); });
   if (src === 'gmail') dlBar('replies', undefined, 'the email replies'); else dlBar('linkedin', undefined, 'the LinkedIn leads');
+  $('.head', el).insertAdjacentHTML('afterend', replyTotals(mailRows, liAll));
   return src === 'gmail' ? repliesGmail(mailRows, mailOpen) : repliesLinkedIn(liRows, liOpen);
 }
 
+// a reply written by a person: not an out-of-office, ticket system, bounce, "no longer with us" notice or newsletter
+const isClientReply = r => !['automatic', 'out_of_office', 'bounce'].includes(String(r.Category || '').toLowerCase())
+  && !(String(r.Category || '').toLowerCase() === 'other' && /no reply needed/i.test(r['Reply Status'] || ''))
+  && !/\b(is|are) no longer (with|at|working)|no longer (works|employed)|has left (the company|us)|your email has been (passed|forwarded)/i.test(r['Their Message'] || '');
+// LinkedIn people who wrote back (their answer moves them to Replied / Interested / Not Interested)
+const liReplied = r => ['Replied', 'Interested', 'Not Interested'].includes(r.Status) || !!String(r['Their Reply'] || '').trim();
+function replyTotals(mailRows, liAll) {
+  const mail = mailRows.filter(isClientReply), li = liAll.filter(liReplied);
+  // one person = one client, however many messages they sent; their strongest answer counts
+  const RANK = { interested: 4, question: 3, referral: 3, other: 3, new: 3, not_interested: 2, unsubscribe: 1 };
+  const per = new Map();
+  for (const r of mail) { const k = String(r.From || r['Lead ID'] || '').toLowerCase(), c = String(r.Category || 'other').toLowerCase(); if ((RANK[c] || 0) >= (RANK[per.get(k)] || 0)) per.set(k, c); }
+  const n = c => [...per.values()].filter(x => c.includes(x)).length, liN = st => li.filter(r => r.Status === st).length;
+  const interested = n(['interested']) + liN('Interested'), questions = n(['question', 'referral', 'other', 'new']) + li.filter(r => !['Interested', 'Not Interested'].includes(r.Status)).length;
+  const no = n(['not_interested']) + liN('Not Interested'), stop = n(['unsubscribe']), auto = mailRows.length - mail.length;
+  const box = (v, l, c = '', t = '') => `<div class="rtot ${c}" title="${esc(t)}"><b>${fmt(v)}</b><span>${l}</span></div>`;
+  return `<div class="panel rtotals"><div class="rtmain"><b>${fmt(per.size + li.length)}</b><span>Clients who replied</span><small>${fmt(per.size)} by email · ${fmt(li.length)} on LinkedIn${mail.length > per.size ? ` · ${fmt(mail.length)} email messages` : ''}</small></div>
+    <div class="rtgrid">${box(interested, 'Interested', 'g')}${box(questions, 'Questions & other', 'b')}${box(no, 'Not interested', 'r')}${box(stop, 'Asked to stop', 'r')}${box(auto, 'Automatic (not counted)', 'm', 'Out-of-office, ticket systems, bounce notices, "no longer with us" and newsletters')}</div></div>`;
+}
 function repliesGmail(rows, open) {
   const view = sessionStorage.getItem('rp_view') || (rows.some(open) ? 'open' : 'all');
-  const list = (view === 'open' ? rows.filter(open) : rows).slice().sort((a, b) => (a.blocked === true) - (b.blocked === true));
+  const list = (view === 'open' ? rows.filter(open) : view === 'clients' ? rows.filter(isClientReply) : rows).slice().sort((a, b) => (a.blocked === true) - (b.blocked === true));
   const nOpen = rows.filter(open).length, nAuto = rows.filter(r => r.Category === 'automatic').length, autoOpen = rows.filter(r => r.Category === 'automatic' && !r.blocked);
-  $('#sub').innerHTML = (S.me.role === 'owner' ? `<div class="ansbar"><button class="btn primary" id="ansAll" ${nOpen ? '' : 'disabled'}>⚡ Answer all with AI${nOpen ? ' (' + nOpen + ')' : ''}</button><span class="sub">${nOpen ? `The AI writes and sends an answer to the ${nOpen} client(s) waiting, from the same inbox they wrote to.` : `Nothing is waiting: the AI already answers real replies by itself within minutes.${nAuto ? ` ${nAuto} of these are automatic messages (out of office, ticket systems) that need no answer; you can still answer one yourself below.` : ''}`}</span></div>` : '') + `<div class="seg" style="margin-bottom:12px"><button data-v="open" class="${view === 'open' ? 'on' : ''}">Needs your answer (${rows.filter(open).length})</button><button data-v="all" class="${view === 'all' ? 'on' : ''}">All Gmail replies (${rows.length})</button></div>`;
+  $('#sub').innerHTML = (S.me.role === 'owner' ? `<div class="ansbar"><button class="btn primary" id="ansAll" ${nOpen ? '' : 'disabled'}>⚡ Answer all with AI${nOpen ? ' (' + nOpen + ')' : ''}</button><span class="sub">${nOpen ? `The AI writes and sends an answer to the ${nOpen} client(s) waiting, from the same inbox they wrote to.` : `Nothing is waiting: the AI already answers real replies by itself within minutes.${nAuto ? ` ${nAuto} of these are automatic messages (out of office, ticket systems) that need no answer; you can still answer one yourself below.` : ''}`}</span></div>` : '') + `<div class="seg" style="margin-bottom:12px"><button data-v="open" class="${view === 'open' ? 'on' : ''}">Needs your answer (${rows.filter(open).length})</button><button data-v="all" class="${view === 'all' ? 'on' : ''}">All Gmail replies (${rows.length})</button><button data-v="clients" class="${view === 'clients' ? 'on' : ''}">From clients only (${rows.filter(isClientReply).length})</button></div>`;
   if (autoOpen.length && S.me.role !== 'linkedin') { $('#sub').insertAdjacentHTML('beforeend', `<div class="ansbar"><button class="btn" id="dncAuto">🚫 Don't contact all automatic senders (${autoOpen.length})</button><span class="sub">Ticket systems, out-of-office and "no longer with us" replies: those leads get no more emails (follow-ups stop).</span></div>`);
     $('#dncAuto').onclick = e => { if (!confirm(`Never email these ${autoOpen.length} lead(s) again?\n\nTheir follow-ups stop and their addresses go on the Do not contact list.`)) return; busy(e.currentTarget, async () => { const r = await api('/leads/dnc', { method: 'POST', body: { ids: autoOpen.map(r => r['Lead ID']).filter(Boolean), list: autoOpen.map(r => r.From).join('\n') } }); toast(r.msg); route(); }); }; }
   $$('#sub .seg button').forEach(b => b.onclick = () => { sessionStorage.setItem('rp_view', b.dataset.v); route(); });

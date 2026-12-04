@@ -67,6 +67,8 @@ const SETTINGS = [
   ['ALERT_TEAM_FOR_EMAIL_LEADS', 'yes', 'Also alert the team leader for interested email leads', 'Team', 'select', ['yes', 'no']],
   ['REPORT_EMAILS', 'aavoraa.marketing@gmail.com', 'Who gets the 8:30 PM daily report (comma separated)', 'Team', 'text'],
   ['START_DATE', '', 'Day sending starts (YYYY-MM-DD). The daily limit grows from this day', 'Sending limits', 'date'],
+  ['AUTO_BACKUP', 'yes', 'yes = every day one Excel file with ALL your leads (email, LinkedIn, interested, qualified, replies) is saved on this computer; the last 60 days are kept', 'Sending limits', 'select', ['yes', 'no']],
+  ['BACKUP_FOLDER', '', 'Where the daily lead backups are saved. Empty = Documents\\LeadPilot AI backups\\<company>', 'Sending limits', 'text'],
   ['BAN_SHIELD', 'yes', 'yes = protects your Gmail and LinkedIn IDs from being blocked: safe daily caps (below), a slightly different amount each day, half speed for a week after spam blocks, small batches for "Run now", and LinkedIn capped at 20 requests a day, 80 a week and 40 messages a day. no = your own limits only (risky)', 'Sending limits', 'select', ['yes', 'no']],
   ['GMAIL_SAFE_MAX', '40', 'Ban shield: most cold emails a day from ONE free @gmail.com inbox (40 is safe; above 50 Gmail starts blocking)', 'Sending limits', 'number'],
   ['WORKSPACE_SAFE_MAX', '80', 'Ban shield: most cold emails a day from ONE business-domain inbox (Google Workspace / Zoho)', 'Sending limits', 'number'],

@@ -23,14 +23,22 @@ const SESSION_DAYS = 30, SESSION_MS = SESSION_DAYS * 864e5;
 const SESS_FILE = require('path').join(config.dir, 'sessions.json');
 const sessions = (() => { try { const now = Date.now(); return new Map(Object.entries(JSON.parse(require('fs').readFileSync(SESS_FILE, 'utf8'))).filter(([, s]) => s && s.user && s.exp > now)); } catch (e) { return new Map(); } })();
 let sessTimer = null;
-const saveSessions = () => { clearTimeout(sessTimer); sessTimer = setTimeout(() => { try { require('fs').writeFileSync(SESS_FILE, JSON.stringify(Object.fromEntries(sessions))); } catch (e) {} }, 1500); };
+// a saved login missing in memory (the file could not be read when Windows started the app): read the file again, at most every 10 s
+let sessReadAt = 0;
+function reloadSession(t) {
+  if (Date.now() - sessReadAt < 10e3) return null; sessReadAt = Date.now();
+  try { const all = JSON.parse(require('fs').readFileSync(SESS_FILE, 'utf8')); const s = all[t]; if (s && s.user && s.exp > Date.now()) { sessions.set(t, s); return s; } } catch (e) {}
+  return null;
+}
+const saveSessions = () => { clearTimeout(sessTimer); sessTimer = setTimeout(() => { try { require('fs').writeFileSync(SESS_FILE, JSON.stringify(Object.fromEntries([...sessions].filter(([, s]) => s && s.exp > Date.now())))); } catch (e) {} }, 1500); };
 { const set = sessions.set.bind(sessions), del = sessions.delete.bind(sessions); sessions.set = (k, v) => { const r = set(k, v); saveSessions(); return r; }; sessions.delete = k => { const r = del(k); if (r) saveSessions(); return r; }; }
 const hash = (pw, salt = crypto.randomBytes(16).toString('hex')) => `scrypt$${salt}$${crypto.scryptSync(String(pw), salt, 64).toString('hex')}`;
 const verify = (pw, stored) => { try { const [, salt, h] = String(stored).split('$'); const a = Buffer.from(crypto.scryptSync(String(pw), salt, 64).toString('hex')), b = Buffer.from(h); return a.length === b.length && crypto.timingSafeEqual(a, b); } catch (e) { return false; } };
 const isLocal = req => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 const cookie = req => Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 function sessionUser(req) {
-  const t = cookie(req).aav_s; const s = t && sessions.get(t);
+  const t = cookie(req).aav_s; let s = t && sessions.get(t);
+  if (t && !s) s = reloadSession(t);
   if (!s || s.exp < Date.now()) { if (t) sessions.delete(t); return null; }
   const exp = Date.now() + SESSION_MS; if (exp - s.exp > 3600e3) saveSessions(); s.exp = exp; return s.user;
 }
@@ -395,7 +403,15 @@ app.post('/api/leads/export', need(), wrap(async (req, res) => {
   if (!keys.length || keys.some(k => !EXPORTS[k])) throw new Error('Unknown list.');
   if (keys.some(k => EXPORTS[k][2] && !EXPORTS[k][2].includes(req.user.role))) return res.status(403).json({ error: 'You do not have access to this.' });
   if (csv && keys.length > 1) throw new Error('CSV holds one list: choose Excel to download every list.');
-  const s = await store.settings(), rules = engine.qualRules(s), ids = Array.isArray(b.ids) ? new Set(b.ids.map(String)) : null;
+  const s = await store.settings(), ids = Array.isArray(b.ids) ? new Set(b.ids.map(String)) : null;
+  const { name, buf, rows: nRows, sheets } = await exportBook(keys, s, { ids, csv });
+  engine.log('agent', `${req.user.name} downloaded ${keys.length > 1 ? 'all leads' : sheets[0][0].toLowerCase()} (${nRows} rows)`);
+  res.set({ 'Content-Type': csv ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(name)}` });
+  res.send(buf);
+}));
+// the Excel (or CSV) file: one sheet per list, every row and column
+async function exportBook(keys, s, { ids = null, csv = false } = {}) {
+  const rules = engine.qualRules(s);
   const sheets = [];
   for (const k of keys) {
     const [title, tab] = EXPORTS[k];
@@ -414,10 +430,42 @@ app.post('/api/leads/export', need(), wrap(async (req, res) => {
     for (const [title, cols, data] of sheets) { const ws = XLSX.utils.aoa_to_sheet([cols, ...data]); ws['!cols'] = cols.map(c => ({ wch: Math.min(40, Math.max(10, c.length + 2)) })); XLSX.utils.book_append_sheet(wb, ws, title.slice(0, 31)); }
     buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
   }
-  engine.log('agent', `${req.user.name} downloaded ${keys.length > 1 ? 'all leads' : sheets[0][0].toLowerCase()} (${sheets.reduce((t, x) => t + x[2].length, 0)} rows)`);
-  res.set({ 'Content-Type': csv ? 'text/csv; charset=utf-8' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(name)}` });
-  res.send(buf);
-}));
+  return { name, buf, sheets, rows: sheets.reduce((t, x) => t + x[2].length, 0) };
+}
+// ---- automatic backup: every day one Excel file with ALL leads (email, LinkedIn, interested & qualified, replies)
+// is saved on this computer, so old leads are kept even if the online database has a problem. The last 60 days are kept.
+const BK = { last: '', file: '', rows: 0, error: '' };
+function backupDir(s) {
+  // a typed folder is used only when it is a full path (C:/... or C:\...); anything else falls back to Documents
+  let own = String(s.BACKUP_FOLDER || '').trim().replace(/^["']|["']$/g, '');
+  if (own && !/^[a-z]:[\\/]/i.test(own) && !/^\\\\/.test(own)) own = '';
+  const co = String(s.COMPANY || 'Leads').replace(/[^\w .&-]+/g, '').trim() || 'Leads';
+  return own || require('path').join(require('os').homedir(), 'Documents', 'LeadPilot AI backups', co);
+}
+async function backupLeads(force = false) {
+  const fs = require('fs'), path = require('path');
+  const s = await store.settings();
+  if (!force && String(s.AUTO_BACKUP || 'yes').toLowerCase() === 'no') return 'Automatic backup is off';
+  const dir = backupDir(s), day = today();
+  fs.mkdirSync(dir, { recursive: true });
+  const have = fs.readdirSync(dir).filter(f => /\.xlsx$/i.test(f));
+  if (!force && have.some(f => f.includes(day))) return 'Already backed up today';
+  const { name, buf, rows } = await exportBook(Object.keys(EXPORTS), s);
+  if (!rows) return 'Nothing to back up yet';
+  const file = path.join(dir, name);
+  fs.writeFileSync(file + '.part', buf); fs.renameSync(file + '.part', file); // never a half-written file
+  // keep the last 60 daily files
+  const old = fs.readdirSync(dir).filter(f => / - All leads - \d{4}-\d{2}-\d{2}\.xlsx$/i.test(f)).sort((a, b) => a.slice(-15).localeCompare(b.slice(-15))); // only the app's own daily files, oldest first
+  for (const f of old.slice(0, Math.max(0, old.length - 60))) { try { fs.unlinkSync(path.join(dir, f)); } catch (e) {} }
+  Object.assign(BK, { last: new Date().toISOString(), file, rows, error: '' });
+  engine.log('agent', `Backup saved: ${rows} rows (all leads) in ${file}`);
+  return `Saved ${rows} rows to ${file}`;
+}
+function backupSoon() { backupLeads().catch(e => { BK.error = e.message; engine.log('agent', 'Backup failed: ' + e.message, 'warn'); }); }
+setTimeout(backupSoon, 3 * 60e3); setInterval(backupSoon, 3 * 3600e3).unref?.(); // a few minutes after start, then checked every 3 hours
+app.get('/api/backup', need('owner', 'leader'), wrap(async (req, res) => { const s = await store.settings(); let files = []; try { files = require('fs').readdirSync(backupDir(s)).filter(f => / - All leads - \d{4}-\d{2}-\d{2}\.xlsx$/i.test(f)).sort((a, b) => b.slice(-15).localeCompare(a.slice(-15))).slice(0, 10); } catch (e) {} res.json({ ...BK, dir: backupDir(s), on: String(s.AUTO_BACKUP || 'yes').toLowerCase() !== 'no', files }); }));
+app.post('/api/backup/run', need('owner', 'leader'), wrap(async (req, res) => res.json({ ok: true, msg: await backupLeads(true) })));
+app.post('/api/backup/open', need('owner', 'leader'), wrap(async (req, res) => { const s = await store.settings(), d = backupDir(s); require('fs').mkdirSync(d, { recursive: true }); if (global.desktop && global.desktop.openPath) global.desktop.openPath(d); else require('child_process').spawn('explorer.exe', [d], { detached: true, stdio: 'ignore' }).unref(); res.json({ ok: true, dir: d }); }));
 const RAW_STATUSES = ['New', 'Pitched', 'Follow-up 1', 'Follow-up 2', 'Replied', 'Interested', 'Not Interested', 'Do Not Contact', 'Bounced', 'No Email', 'Low Fit', 'Send Failed', 'Bad Email'];
 const LI_STATUSES = ['To Connect', 'Request Sent', 'Connected', 'Message Sent', 'Replied', 'Interested', 'Not Interested'];
 // "Don't contact": by selected leads, by pasted emails / domains (kept on the list, so new or re-imported leads are skipped too),

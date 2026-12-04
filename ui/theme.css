@@ -545,3 +545,15 @@ tbody td{font-size:14.5px!important;padding:13px 14px!important}
 .pager{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:12px 0 4px;font-size:14px;color:var(--muted,#6a5c40)}
 .pager b{color:var(--ink,#1c160b)}
 .pager .btn[disabled]{opacity:.45;cursor:default}
+
+/* Replies from client: totals */
+.rtotals{display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;margin-bottom:14px;padding:16px 18px}
+.rtmain{display:flex;flex-direction:column;justify-content:center;min-width:210px;padding:6px 18px 6px 4px;border-right:1px solid var(--line,#eadfc6)}
+.rtmain b{font-size:40px;line-height:1.05;font-weight:700;background:linear-gradient(135deg,#8a5a1c,#c8962f 55%,#e2b866);-webkit-background-clip:text;background-clip:text;color:transparent}
+.rtmain span{font-weight:600;font-size:16px}
+.rtmain small{color:var(--muted,#6a5c40);font-size:13px;margin-top:2px}
+.rtgrid{flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+.rtot{border-radius:12px;padding:10px 12px;background:#fbf6ea;border:1px solid #efe3c6;display:flex;flex-direction:column;justify-content:center}
+.rtot b{font-size:24px;line-height:1.1}
+.rtot span{font-size:13px;color:var(--muted,#6a5c40)}
+.rtot.g b{color:#1d8a57}.rtot.b b{color:#8a5a1c}.rtot.r b{color:#c0392b}.rtot.m b{color:#8a8a8a}

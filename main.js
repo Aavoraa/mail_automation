@@ -26,6 +26,7 @@ let win = null, tray = null, quitting = false, url = '';
 global.desktop = {
   workspace: () => global.__AAV_WS__,
   openWorkspace: (id, hidden) => { openWorkspace(id, hidden); if (!hidden && win && id !== ws.id) setTimeout(() => win.hide(), 1500); },
+  openPath: p => shell.openPath(p),
   getAutoStart: () => app.getLoginItemSettings().openAtLogin,
   setAutoStart: on => app.setLoginItemSettings({ openAtLogin: on, args: ['--hidden'] }),
 };
