@@ -461,7 +461,33 @@ async function backupLeads(force = false) {
   engine.log('agent', `Backup saved: ${rows} rows (all leads) in ${file}`);
   return `Saved ${rows} rows to ${file}`;
 }
-function backupSoon() { backupLeads().catch(e => { BK.error = e.message; engine.log('agent', 'Backup failed: ' + e.message, 'warn'); }); }
+// leads that are only in the old Google Sheet (an old copy of the app still writes there) are copied into the database.
+// Adds rows only: nothing in the database or the sheet is changed or deleted.
+async function syncOldSheet() {
+  const c = config.get();
+  if (c.storage !== 'supabase' || !c.sheetUrl || !store.sheet) return 0;
+  let n = 0;
+  for (const tab of ['Raw Leads', 'LinkedIn Leads']) {
+    const old = await store.sheet.read(tab, true).catch(() => []); if (!old.length) continue;
+    const now = await store.read(tab, true);
+    const ids = new Set(now.map(r => String(r['Lead ID'] || ''))), em = new Set(now.map(r => String(r.Email || r['LinkedIn URL'] || '').toLowerCase().trim()).filter(Boolean));
+    const seen = new Set(), add = [];
+    for (const r of old) {
+      const id = String(r['Lead ID'] || ''), e = String(r.Email || r['LinkedIn URL'] || '').toLowerCase().trim();
+      if (!id || ids.has(id) || (e && em.has(e)) || seen.has(id) || (e && seen.has(e))) continue;
+      seen.add(id); if (e) seen.add(e);
+      const row = {}; for (const k of TABS[tab]) if (r[k] !== undefined && r[k] !== '') row[k] = r[k];
+      row.Notes = [r.Notes, `${today()}: copied from the old Google Sheet`].filter(Boolean).join(' | ').slice(-1500);
+      add.push(row);
+    }
+    for (let i = 0; i < add.length; i += 50) await store.append(tab, add.slice(i, i + 50));
+    if (add.length) engine.log('agent', `${add.length} ${tab === 'Raw Leads' ? 'email' : 'LinkedIn'} lead(s) found only in the old Google Sheet were added to the app (an old copy of the app may still be in use: open LeadPilot AI from the new desktop icon)`, 'warn');
+    n += add.length;
+  }
+  return n;
+}
+function backupSoon() {
+  syncOldSheet().catch(e => engine.log('agent', 'Old sheet check failed: ' + e.message, 'warn')); backupLeads().catch(e => { BK.error = e.message; engine.log('agent', 'Backup failed: ' + e.message, 'warn'); }); }
 setTimeout(backupSoon, 3 * 60e3); setInterval(backupSoon, 3 * 3600e3).unref?.(); // a few minutes after start, then checked every 3 hours
 app.get('/api/backup', need('owner', 'leader'), wrap(async (req, res) => { const s = await store.settings(); let files = []; try { files = require('fs').readdirSync(backupDir(s)).filter(f => / - All leads - \d{4}-\d{2}-\d{2}\.xlsx$/i.test(f)).sort((a, b) => b.slice(-15).localeCompare(a.slice(-15))).slice(0, 10); } catch (e) {} res.json({ ...BK, dir: backupDir(s), on: String(s.AUTO_BACKUP || 'yes').toLowerCase() !== 'no', files }); }));
 app.post('/api/backup/run', need('owner', 'leader'), wrap(async (req, res) => res.json({ ok: true, msg: await backupLeads(true) })));
