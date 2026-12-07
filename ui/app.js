@@ -788,7 +788,7 @@ async function pageLeads(el) {
     $('#t').before(pb);
     $('#pitchView').onclick = e => { if (!confirm(`Send the first email to these ${toPitch.length} lead(s) now?\n\nThey go out one by one within today's sending limit (click again tomorrow for any left over).`)) return; busy(e.currentTarget, async () => { const r = await api('/leads/pitch', { method: 'POST', body: { ids: toPitch.map(r => r['Lead ID']) } }); toast(r.msg); }); };
   }
-  const statuses = ['New', 'Pitched', 'Follow-up 1', 'Follow-up 2', 'Replied', 'Interested', 'Not Interested', 'Do Not Contact', 'Bounced', 'No Email', 'Low Fit', 'Send Failed'];
+  const statuses = ['New', 'Pitched', 'Follow-up 1', 'Follow-up 2', 'Replied', 'Interested', 'Not Interested', 'Do Not Contact', 'Bounced', 'No Email', 'Low Fit', 'Send Failed', 'On Hold'];
   // Don't contact: tick leads (or paste emails / domains, or pick an imported file) -> they never get another email
   const sel = new Set();
   const dbar = document.createElement('div'); dbar.className = 'panel ansbar'; dbar.style.marginBottom = '14px';
