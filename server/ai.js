@@ -346,7 +346,7 @@ Automatic website checks: ${JSON.stringify(L.checks)}
 Website text (first part): [[[${L.siteText}]]]
 
 Return ONLY a JSON object:
-{"fit_score": number 1-10 for how likely they need AND can afford our offer (1-2 if they sell the same as we do, i.e. a competitor, or are a large, well-established company or chain that clearly does not need us; highest for new or growing businesses whose website, online presence or marketing is missing, outdated or weak),
+{"fit_score": number 1-10 for how likely they need AND can afford our offer (1-2 for a competitor, i.e. a business whose MAIN work is the same as ours (but a business our ideal customer description names is never a competitor, even if it also offers some of our services), or a large, well-established company or chain that clearly does not need us; highest for businesses that match our ideal customer and whose website, online presence, marketing or processes are missing, outdated or weak),
  "best_service": "the ONE most relevant product or service from our list",
  "website_issues": "2-3 short, specific, polite observations separated by ' ; ' (based only on the data above)",
  "pitch_angle": "one sentence: the specific opportunity we would mention to them",
@@ -379,7 +379,7 @@ Return ONLY a JSON object:
     return `${who(s)}\nWe found this person on LinkedIn (from Google):\nName: ${p.name}\nHeadline: ${p.title}\nCompany: ${p.company}\nSearch: ${p.industry} in ${p.location}\nSnippet: ${p.snippet}\n\n${rules(s)}\n` +
       (noteTpl ? `Base the connection note on this template: [[[${noteTpl.Body}]]]\n` : '') +
       (msgTpl ? `Base the first message on this template: [[[${msgTpl.Body}]]]\n` : '') +
-      `Return ONLY JSON:\n{"fit_score": 1-10 (how likely their business needs our offer: 1-2 for a competitor, an investor, an accelerator or a large established company; highest for a new or growing small business with a weak online presence), "best_service": "one service from our list",\n "connection_note": "LinkedIn connection request note, max 250 characters, friendly, mentions something specific about them, NO selling",\n "first_message": "message to send after they accept, 50-90 words, gives one useful idea related to the best service, ends with a soft question"}`;
+      `Return ONLY JSON:\n{"fit_score": 1-10 (how likely their business needs our offer: 1-2 for an investor, an accelerator, a large established company or a competitor whose MAIN work is the same as ours (a business our ideal customer description names is never a competitor); highest for a business that matches our ideal customer), "best_service": "one service from our list",\n "connection_note": "LinkedIn connection request note, max 250 characters, friendly, mentions something specific about them, NO selling",\n "first_message": "message to send after they accept, 50-90 words, gives one useful idea related to the best service, ends with a soft question"}`;
   },
   whatsappReply(s, r, chat, latest) {
     s = withProfile(s, r);

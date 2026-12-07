@@ -65,7 +65,14 @@ const PAGES = {
   onboard: { title: 'Company questionnaire', ic: '?', roles: ['owner'], render: () => pageOnboard(true), hidden: true },
 };
 async function route() {
-  try { S.state = await api('/state'); } catch (e) { root().innerHTML = `<div class="center"><div class="authcard"><span class="word">LeadPilot AI</span><p class="notice err">Cannot reach the agent: ${esc(e.message)}</p></div></div>`; return; }
+  try { S.state = await api('/state'); route.tries = 0; } catch (e) {
+    // the agent was busy or still starting: try again by itself (2 s, 4 s ... up to 15 s) instead of staying stuck on this screen
+    const wait = Math.min(15, 2 * 2 ** Math.min(3, route.tries = (route.tries || 0) + 1));
+    root().innerHTML = `<div class="center"><div class="authcard"><span class="word">LeadPilot AI</span><p class="notice err">Cannot reach the agent: ${esc(e.message)}</p><p class="muted">Trying again in ${wait} seconds… <button class="btn" id="retryNow">Try now</button></p></div></div>`;
+    clearTimeout(route.timer); route.timer = setTimeout(route, wait * 1000);
+    const b = document.getElementById('retryNow'); if (b) b.onclick = () => { clearTimeout(route.timer); route(); };
+    return;
+  }
   S.me = S.state.user;
   const page = (location.hash.replace(/^#\/?/, '').split('?')[0]) || 'dashboard';
   if (!S.state.onboarded) return S.state.isLocal ? pageOnboard() : pageNotReady();
