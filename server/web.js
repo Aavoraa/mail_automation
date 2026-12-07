@@ -17,8 +17,27 @@ async function apify(actor, input) {
   } finally { clearTimeout(t); }
 }
 // contacts = true adds Apify's contact enrichment: it reads each business website (also JavaScript sites) and returns its emails
-const mapsSearch = (industry, city, max, contacts = true) => apify('compass~crawler-google-places', { searchStringsArray: [industry], locationQuery: city, maxCrawledPlacesPerSearch: max, language: 'en', skipClosedPlaces: true, ...(contacts ? { scrapeContacts: true } : {}) });
-const googleSearch = (query) => apify('apify~google-search-scraper', { queries: query, maxPagesPerQuery: 1, resultsPerPage: 20, mobileResults: false, saveHtml: false, saveHtmlToKeyValueStore: false });
+// When Apify's monthly credit runs out (or the account is blocked), Apify is paused for a day and the free sources
+// (free map + web search) take over by themselves; after the pause Apify is tried again.
+const CREDIT = /usage|limit|credit|quota|exceed|insufficient|payment|billing|upgrade|platform-feature-disabled|not enough|402|403/i;
+const apifyPaused = () => Number(config.get().apifyPausedUntil || 0) > Date.now();
+function pauseApify(why) { config.set({ apifyPausedUntil: Date.now() + 24 * 3600e3, apifyPausedWhy: String(why).slice(0, 200) }); console.warn('[apify] paused for 24 hours, using free sources: ' + why); }
+const useApify = () => config.get().leadSource === 'apify' && !!config.get().apifyToken && !apifyPaused();
+async function viaApify(actor, input, free) {
+  if (MOCK ? apifyPaused() : !useApify()) return free();
+  if (MOCK && !process.env.AAVORAA_MOCK_APIFY_FAIL) return apify(actor, input);
+  try { if (process.env.AAVORAA_MOCK_APIFY_FAIL) throw new Error('Apify: ' + process.env.AAVORAA_MOCK_APIFY_FAIL); return await apify(actor, input); }
+  catch (e) { if (CREDIT.test(e.message)) pauseApify(e.message); else console.warn('[apify] failed, using free sources this time: ' + e.message); return free(); }
+}
+const mapsSearch = (industry, city, max, contacts = true) => viaApify('compass~crawler-google-places', { searchStringsArray: [industry], locationQuery: city, maxCrawledPlacesPerSearch: max, language: 'en', skipClosedPlaces: true, ...(contacts ? { scrapeContacts: true } : {}) }, () => require('./free').places(industry, city, max));
+const googleSearch = (query) => viaApify('apify~google-search-scraper', { queries: query, maxPagesPerQuery: 1, resultsPerPage: 20, mobileResults: false, saveHtml: false, saveHtmlToKeyValueStore: false }, () => require('./free').search(query));
+// how much of this month's Apify credit is used (for the advisor's risk check)
+async function apifyUsage() {
+  const c = config.get(); if (MOCK || !c.apifyToken || c.leadSource !== 'apify') return null;
+  const base = { used: 0, limit: 0, paused: apifyPaused(), until: c.apifyPausedUntil || 0, why: c.apifyPausedWhy || '' };
+  try { const r = await fetch('https://api.apify.com/v2/users/me/limits', { headers: { Authorization: 'Bearer ' + c.apifyToken } }); const j = (await r.json()).data || {}; return { ...base, used: Number((j.current || {}).monthlyUsageUsd || 0), limit: Number((j.limits || {}).maxMonthlyUsageUsd || 0) }; }
+  catch (e) { return base; }
+};
 
 async function getHtml(url) {
   if (MOCK) return '<html><title>Demo Co</title><meta name="viewport"> © 2021 info@democo.com <a href="/contact">Contact</a></html>' + 'x'.repeat(600);
@@ -117,6 +136,18 @@ function contactUrl(website, html) {
   try { if (href && !/^mailto:|^tel:/i.test(href)) return new URL(href, website).href; } catch (e) {}
   return website.replace(/\/$/, '') + '/contact';
 }
+// Instagram / Facebook / X / TikTok profiles linked from a business website (for one-click social DMs)
+function socialLinks(html) {
+  const h = String(html || ''), get = re => { const m = h.match(re); return m ? m[0].replace(/[\/?#]+$/, '') : ''; };
+  const bad = /\/(sharer|share|intent|plugins|dialog|tr|p|reel|stories|explore|hashtag|search|home|watch|events|groups|photo|login)(\b|\/|\.php)/i;
+  const pick = re => { const all = h.match(new RegExp(re.source, 'gi')) || []; return (all.find(u => !bad.test(u)) || '').replace(/[\/?#]+$/, ''); };
+  return {
+    instagram: pick(/https?:\/\/(?:www\.)?instagram\.com\/[A-Za-z0-9_.]{2,30}\/?/),
+    facebook: pick(/https?:\/\/(?:www\.|m\.|web\.)?(?:facebook|fb)\.com\/[A-Za-z0-9_.\-]{3,60}\/?/),
+    x: pick(/https?:\/\/(?:www\.)?(?:twitter|x)\.com\/[A-Za-z0-9_]{2,15}\/?/),
+    tiktok: pick(/https?:\/\/(?:www\.)?tiktok\.com\/@[A-Za-z0-9_.]{2,30}\/?/),
+  };
+}
 function linkedinIn(html) { return (String(html).match(/https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/(?:company|in)\/[A-Za-z0-9_\-%.]+/i) || [''])[0]; }
 function bestEmail(all, domain) {
   const pref = ['info', 'contact', 'hello', 'sales', 'office', 'enquiries', 'enquiry', 'admin', 'team', 'marketing', 'support'];
@@ -137,4 +168,4 @@ function mockApify(actor, input = {}) {
   return [{ organicResults: [{ url: 'https://www.linkedin.com/in/jane-demo-' + Math.floor(Math.random() * 1e6), title: 'Jane Demo - Founder - Demo Interiors | LinkedIn', description: 'Founder at Demo Interiors, Dubai' }] }];
 }
 
-module.exports = { mapsSearch, googleSearch, getHtml, emailsFrom, findEmails, guessEmail, hasMx, decodeCf, strip, domainOf, checkSite, contactUrl, linkedinIn, bestEmail };
+module.exports = { apifyUsage, apifyPaused, socialLinks, useApify, mapsSearch, googleSearch, getHtml, emailsFrom, findEmails, guessEmail, hasMx, decodeCf, strip, domainOf, checkSite, contactUrl, linkedinIn, bestEmail };

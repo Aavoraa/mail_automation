@@ -13,9 +13,10 @@ const clean = p => String(p || '').replace(/\s+/g, '');
 // [{ user, pass, added, main }] - the main Gmail first, then extra inboxes
 function accounts() {
   const c = config.get();
-  const out = c.gmailUser ? [{ user: String(c.gmailUser).toLowerCase(), pass: c.gmailAppPassword, added: '', main: true }] : [];
+  // perDay / warmup: this inbox's own daily limit (an old, trusted account can send more and needs no warm-up)
+  const out = c.gmailUser ? [{ user: String(c.gmailUser).toLowerCase(), pass: c.gmailAppPassword, added: '', main: true, perDay: Number(c.mainPerDay) || 0, warmup: c.mainWarmup || '', senderName: c.mainSenderName || '', senderTitle: c.mainSenderTitle || '', senderLinkedIn: c.mainSenderLinkedIn || '', off: !!c.mainOff }] : [];
   if (!out.length && MOCK) out.push({ user: 'agent@aavoraa.test', pass: 'x', added: '', main: true }); // tests
-  for (const x of c.extraInboxes || []) if (x && x.user && !out.some(o => o.user === String(x.user).toLowerCase())) out.push({ user: String(x.user).toLowerCase(), pass: x.pass, added: x.added || '', main: false });
+  for (const x of c.extraInboxes || []) if (x && x.user && !out.some(o => o.user === String(x.user).toLowerCase())) out.push({ user: String(x.user).toLowerCase(), pass: x.pass, added: x.added || '', main: false, perDay: Number(x.perDay) || 0, warmup: x.warmup || '', senderName: x.senderName || '', senderTitle: x.senderTitle || '', senderLinkedIn: x.senderLinkedIn || '', off: !!x.off });
   return out;
 }
 const account = user => { const all = accounts(); return all.find(a => a.user === String(user || '').toLowerCase()) || all[0]; };
@@ -35,6 +36,9 @@ async function send(m) {
   const a = account(m.from);
   const msg = { from: { name: m.fromName || a.user, address: a.user }, to: m.to, subject: m.subject, text: m.text };
   if (m.inReplyTo) { msg.inReplyTo = m.inReplyTo; msg.references = m.references || m.inReplyTo; }
+  // cold emails carry Gmail's own "Unsubscribe" link (Google asks bulk senders for it): people who are not interested click it
+  // instead of "Report spam", which protects the inbox. The click sends us an email with subject "unsubscribe".
+  if (m.unsub) msg.list = { unsubscribe: { url: `mailto:${a.user}?subject=unsubscribe`, comment: 'Unsubscribe' } };
   if (MOCK) { const id = `<mock-${Date.now()}-${Math.random().toString(36).slice(2)}@aavoraa>`; mockBox.sent.push({ ...msg, fromUser: a.user, messageId: id }); return { messageId: id, from: a.user }; }
   const info = await smtp(a).sendMail(msg);
   return { messageId: info.messageId, from: a.user };
@@ -81,6 +85,7 @@ async function fetchNew(sinceDate, seen, user) {
           fromName: ((p.from && p.from.value && p.from.value[0]) || {}).name || '',
           subject: p.subject || '', text: p.text || '', inReplyTo: p.inReplyTo || '',
           references: Array.isArray(p.references) ? p.references : (p.references ? [p.references] : []), date: p.date, inbox: a.user,
+          auto: autoHeaders(p.headers),
         });
       }
     }
@@ -88,6 +93,13 @@ async function fetchNew(sinceDate, seen, user) {
   return out;
 }
 
+// headers that automatic senders (ticket systems, auto-responders, newsletters) add
+function autoHeaders(h) {
+  if (!h || !h.get) return false;
+  const v = k => String(h.get(k) || '').toLowerCase();
+  return (v('auto-submitted') && v('auto-submitted') !== 'no') || !!h.get('x-autoreply') || !!h.get('x-autorespond') || !!h.get('x-autoresponse') ||
+    /^(bulk|junk|auto_reply|list)$/.test(v('precedence')) || /oof|autoreply|all/.test(v('x-auto-response-suppress'));
+}
 // test() checks the main inbox; test({user, pass}) checks an inbox before it is saved
 async function test(acct) {
   const a = acct ? { user: String(acct.user).toLowerCase(), pass: acct.pass } : accounts()[0];
